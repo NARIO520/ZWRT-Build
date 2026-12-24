@@ -279,7 +279,6 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 - 主题：[luci-theme-vantage](https://github.com/anothaDev/luci-theme-vantage)
 - 主题：[luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan)
 - 主题：[luci-theme-carbon](https://github.com/mrjoechen/luci-theme-carbon)
-- 主题：[luci-theme-lusion](https://github.com/cheneylaw/luci-theme-lusion)
 
 各组件版权归原作者所有，遵循各自的许可证。
 
