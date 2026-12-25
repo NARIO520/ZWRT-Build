@@ -261,7 +261,6 @@ def main() -> int:
             f"device_source={'+'.join(device_order)}",
             f"feed_count={feed_count}",
             f"apk_count={total_apk}",
-            "conflicts=0",
         ]
         Path(args.meta_out).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
