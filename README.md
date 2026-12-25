@@ -234,7 +234,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 Pages 门户（`https://<owner>.github.io/<repo>/`）采用与 nattsu39/ZWRT-builder 相同的界面结构：
 
 - **版本状态卡片**：当前编译上游 Commit、远程 `fxfall/ZWRT@next` 最新 Commit 对比、当前工作流 Commit
-- **最新固件下载**：只展示本次实际参与编译的机型（由 deploy-pages 传入的 device_source 决定，当前默认四款；其余 13 款暂不展示，在 Actions 勾选对应机型编译后自动加入），支持按分类筛选（已实机验证 / 无 Wi-Fi 光猫 / DSA 路由器 / mt76 / ath12k）与搜索，并列出最近 12 次 Release 历史
+- **最新固件下载**：只展示 `configs/devices.json` 中登记的机型（当前为 `star_sg350h`、`zte_f7005mv3`、`zte_g7615`、`zte_g7615av5` 四款）；其他机型已从门户数据中删除，如需展示需在 `configs/devices.json` 补充条目并在 Actions 勾选编译。支持按已实机验证 / 无 Wi-Fi 光猫 / Wi-Fi 6 mt76 筛选与搜索，并列出最近 12 次 Release 历史
 - **在线 APK 软件源**：feed 目录表、可搜索/折叠的包目录树、单包直链、`packages.adb` 与 `public-key.pem` 下载
 - 同时输出 `releases.json`、`packages-tree.json`、`zwrt-builder.list`，并为每个 feed 目录生成静态 `index.html` 防止直接访问 404
 

@@ -19,51 +19,6 @@
       "note": "无 Wi-Fi 光猫"
     },
     {
-      "slug": "zte_f7005tv3",
-      "name": "ZTE ZXHN F7005TV3",
-      "category": "pon-nowifi",
-      "wifi": "none",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "中国电信 10G-EPON 无 Wi-Fi"
-    },
-    {
-      "slug": "cmdc_hx5-9salite",
-      "name": "CMDC HX5-9saLite",
-      "category": "pon-nowifi",
-      "wifi": "none",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "OEM F627 V6.0"
-    },
-    {
-      "slug": "skyworth_sk-d840n",
-      "name": "Skyworth SK-D840N",
-      "category": "pon-nowifi",
-      "wifi": "none",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "中国移动无 Wi-Fi ONU"
-    },
-    {
-      "slug": "zte_f7015uv3b",
-      "name": "ZTE ZXHN F7015UV3b",
-      "category": "pon-nowifi",
-      "wifi": "none",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "测试，未实机验证"
-    },
-    {
-      "slug": "zte_f7015tv3",
-      "name": "ZTE ZXHN F7015TV3",
-      "category": "pon-nowifi",
-      "wifi": "none",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "2026-12-05 新增"
-    },
-    {
       "slug": "zte_g7615",
       "name": "ZTE ZXHN G7615",
       "category": "pon-wifi",
@@ -80,78 +35,6 @@
       "has_sysupgrade": true,
       "tested": true,
       "note": "已实机测试验收（LAN/5GHz/2.5G/Combo PON）"
-    },
-    {
-      "slug": "skyworth_sk-d849n-cu",
-      "name": "Skyworth SK-D849N CU",
-      "category": "pon-wifi",
-      "wifi": "mt76",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "测试，未实机验证"
-    },
-    {
-      "slug": "zte_f7615uv3b",
-      "name": "ZTE ZXHN F7615UV3b",
-      "category": "pon-wifi",
-      "wifi": "mt76",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "2026-12-05 新增，测试 / 实机验证中"
-    },
-    {
-      "slug": "zte_f7615mv3",
-      "name": "ZTE ZXHN F7615MV3",
-      "category": "pon-wifi",
-      "wifi": "mt76",
-      "has_sysupgrade": false,
-      "tested": false,
-      "note": "Stage-1，仅内存引导，未实机验证"
-    },
-    {
-      "slug": "zte_f7615mv30",
-      "name": "ZTE ZXHN F7615MV30",
-      "category": "pon-wifi",
-      "wifi": "mt76",
-      "has_sysupgrade": true,
-      "tested": true,
-      "note": "已实机验证刷机/Wi-Fi/USB，O5 待带纤实测"
-    },
-    {
-      "slug": "zte_g7615v2",
-      "name": "ZTE ZXHN G7615V2",
-      "category": "pon-wifi",
-      "wifi": "mt76",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "测试，未实机验证"
-    },
-    {
-      "slug": "zte_g7715v5",
-      "name": "ZTE ZXHN G7715V5",
-      "category": "pon-wifi",
-      "wifi": "ath12k",
-      "has_sysupgrade": true,
-      "tested": true,
-      "note": "持久化 NAND/PON/USB 已实机验证，Wi-Fi 7 QCN9224 待修复"
-    },
-    {
-      "slug": "zte_zxslc-sr1010",
-      "name": "ZTE ZXSLC SR1010",
-      "category": "routers",
-      "wifi": "none",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "DSA 路由器"
-    },
-    {
-      "slug": "zte_zxslc-sr1010-max",
-      "name": "ZTE ZXSLC SR1010 Max",
-      "category": "routers",
-      "wifi": "none",
-      "has_sysupgrade": true,
-      "tested": false,
-      "note": "DSA 路由器"
     }
   ]
 }
