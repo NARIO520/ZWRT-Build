@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """生成固件内的 /etc/apk/repositories.d/zwrt-builder.list。
 
-从 `.config` 与 `tmp/.packageinfo` 推导本次构建实际启用的 APK feed，
-让固件只引用确实存在于 GitHub Pages 上的软件源，避免 apk update 遇到 404。
+按 `--device` 与 `.config` / `tmp/.packageinfo` 推导本机型实际启用的 APK feed，
+生成只指向本机型 `repos/<机型>/` 目录的软件源列表，避免 apk update 遇到 404
+或误装其它机型的专属包（base-files、板级脚本、kmod、Wi-Fi 固件等）。
 """
 
 from __future__ import annotations
@@ -79,11 +80,12 @@ def detect_active_arch_feeds(packageinfo_path: Path, enabled_pkgs: set[str]) -> 
     return sorted(feeds)
 
 
-def build_repo_lines(base_url: str, arch_feeds: list[str], target: str, arch: str) -> list[str]:
-    base = base_url.rstrip("/")
+def build_repo_lines(base_url: str, device: str, arch_feeds: list[str], target: str, arch: str) -> list[str]:
+    base = f"{base_url.rstrip('/')}/repos/{device}"
     lines = [
-        "# ZWRT-Build 在线 APK 软件源（构建时生成，与官方 distfeeds.list 并存）",
-        f"# Portal: {base}/",
+        "# ZWRT-Build 在线 APK 软件源（构建时按机型生成，与官方 distfeeds.list 并存）",
+        f"# Portal: {base_url.rstrip('/')}/",
+        f"# Device: {device}",
     ]
     for feed in sorted(arch_feeds):
         lines.append(f"{base}/packages/{arch}/{feed}/packages.adb")
@@ -94,6 +96,7 @@ def build_repo_lines(base_url: str, arch_feeds: list[str], target: str, arch: st
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--zwrt-dir", required=True)
+    ap.add_argument("--device", required=True, help="当前机型 Profile 名，用于定位 repos/<device>/")
     ap.add_argument("--base-url", required=True)
     ap.add_argument("--target", default="zte/zx279133")
     ap.add_argument("--arch", default="aarch64_cortex-a53")
@@ -118,11 +121,11 @@ def main() -> int:
     else:
         print(f"[WARN] 未找到 {packageinfo_path}，使用保守 feed 列表: {', '.join(arch_feeds)}", file=sys.stderr)
 
-    lines = build_repo_lines(args.base_url, arch_feeds, args.target, args.arch)
+    lines = build_repo_lines(args.base_url, args.device, arch_feeds, args.target, args.arch)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     out_path.chmod(0o644)
-    print(f"=== Generated {out_path} (arch={args.arch}, target={args.target}, feeds={len(arch_feeds)}) ===")
+    print(f"=== Generated {out_path} (device={args.device}, arch={args.arch}, target={args.target}, feeds={len(arch_feeds)}) ===")
     for line in lines:
         print(f"  {line}")
     return 0

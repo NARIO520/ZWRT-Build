@@ -1,7 +1,8 @@
-# ZWRT-Build 在线 APK 软件源（构建时由 build-firmware.yml 按实际启用的 feed 重写）
+# ZWRT-Build 在线 APK 软件源（构建时由 build-firmware.yml 按机型与实际启用的 feed 重写）
 # Portal: https://nario520.github.io/ZWRT-Build/
-https://nario520.github.io/ZWRT-Build/packages/aarch64_cortex-a53/base/packages.adb
-https://nario520.github.io/ZWRT-Build/packages/aarch64_cortex-a53/luci/packages.adb
-https://nario520.github.io/ZWRT-Build/packages/aarch64_cortex-a53/packages/packages.adb
-https://nario520.github.io/ZWRT-Build/packages/aarch64_cortex-a53/routing/packages.adb
-https://nario520.github.io/ZWRT-Build/targets/zte/zx279133/packages/packages.adb
+# Device: <机型>
+https://nario520.github.io/ZWRT-Build/repos/<机型>/packages/aarch64_cortex-a53/base/packages.adb
+https://nario520.github.io/ZWRT-Build/repos/<机型>/packages/aarch64_cortex-a53/luci/packages.adb
+https://nario520.github.io/ZWRT-Build/repos/<机型>/packages/aarch64_cortex-a53/packages/packages.adb
+https://nario520.github.io/ZWRT-Build/repos/<机型>/packages/aarch64_cortex-a53/routing/packages.adb
+https://nario520.github.io/ZWRT-Build/repos/<机型>/targets/zte/zx279133/packages/packages.adb

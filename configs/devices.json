@@ -6,8 +6,8 @@
       "category": "pon-nowifi",
       "wifi": "none",
       "has_sysupgrade": true,
-      "tested": false,
-      "note": "兼容 SG351 / SG350 v1.1"
+      "tested": true,
+      "note": "已实机验证，兼容 SG351 / SG350 v1.1"
     },
     {
       "slug": "zte_f7005mv3",
@@ -15,8 +15,8 @@
       "category": "pon-nowifi",
       "wifi": "none",
       "has_sysupgrade": true,
-      "tested": false,
-      "note": "无 Wi-Fi 光猫"
+      "tested": true,
+      "note": "已实机验证，无 Wi-Fi 光猫"
     },
     {
       "slug": "zte_g7615",
@@ -24,8 +24,8 @@
       "category": "pon-wifi",
       "wifi": "mt76",
       "has_sysupgrade": true,
-      "tested": false,
-      "note": "ZX279132，测试/未实机验证"
+      "tested": true,
+      "note": "已实机验证，上游已恢复 PCIe/Wi-Fi 与 sysupgrade"
     },
     {
       "slug": "zte_g7615av5",

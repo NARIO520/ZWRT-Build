@@ -29,10 +29,10 @@
 ```
 ZWRT-Build/
 ├── .github/workflows/build-firmware.yml   # 唯一的构建流程
-├── configs/devices.json                    # 机型元数据（门户固件列表与筛选使用）
+├── configs/devices.json                    # 机型元数据（门户固件列表使用）
 ├── scripts/
 │   ├── build-pages-site.py                 # 生成 Pages 门户、releases.json、packages-tree.json
-│   ├── merge-apk-repo.py                   # 合并各机型 APK 并按 feed 签名 packages.adb
+│   ├── merge-apk-repo.py                   # 按机型独立签名 APK feed 与 packages.adb
 │   └── gen-apk-repo-list.py                # 生成固件内 zwrt-builder.list
 ├── plugins.conf                            # 插件清单（会被拷进源码树）
 ├── packages.extra.conf                     # 上游没有、需要从 GitHub 拉源码的包
@@ -49,7 +49,7 @@ ZWRT-Build/
 | `feeds.extra.conf` | 追加 `src-git` feed | 只用上游四个默认 feed |
 | `files/` | 直接覆盖到固件根目录（如 `files/etc/config/network`） | 使用上游默认配置 |
 | `configs/devices.json` | 门户展示的机型名称、分类、实机验证状态与备注 | 门户固件列表为空 |
-| `scripts/` | 合并签名 APK 源、生成固件内源列表与 Pages 门户 | deploy-pages 无法发布门户 |
+| `scripts/` | 按机型签名 APK 源、生成固件内源列表与 Pages 门户 | deploy-pages 无法发布门户 |
 
 同一目录还可以放 `plugins-<机型>.conf`，只对指定机型生效，优先级高于 `plugins.conf`。
 
@@ -72,7 +72,7 @@ ZWRT-Build/
    ├─ make download && make -j$(nproc)（启用 ccache，失败自动回落 make -j1 V=s）
    ├─ 按运行编号轮换一个机型任务保存 dl + ccache 共享缓存
    ├─ 收集产物 → 上传 artifact → 打包全部 .apk（含 kmod）→ 创建 Release
-   ├─ deploy-pages：合并各机型 APK → 按 feed 分目录签名 packages.adb → 生成门户（版本卡片/固件下载/Release 历史/包目录树）→ 部署 GitHub Pages
+   ├─ deploy-pages：各机型 APK 按机型独立签名 packages.adb → 生成门户（版本卡片/固件下载/Release 历史/按机型包目录树）→ 部署 GitHub Pages
    └─ 清理：每个机型只保留最近 3 次，共享缓存只保留最近 1 份
 ```
 
@@ -86,9 +86,9 @@ ZWRT-Build/
 
 | 默认 | input | Profile | 机型 | 产物 |
 |:---:|---|---|---|---|
-| ✅ | `dev_star_sg350h` | `star_sg350h` | STAR SG350H<br>*兼容 SG351 / SG350 v1.1* | sysupgrade + itb |
-| ✅ | `dev_zte_g7615` | `zte_g7615` | ZTE ZXHN G7615<br>*上游已恢复 PCIe/Wi-Fi 与 sysupgrade，测试/未实机验证* | sysupgrade + itb |
-| ✅ | `dev_zte_f7005mv3` | `zte_f7005mv3` | ZTE ZXHN F7005MV3 | sysupgrade + itb |
+| ✅ | `dev_star_sg350h` | `star_sg350h` | STAR SG350H<br>*已实机验证，兼容 SG351 / SG350 v1.1* | sysupgrade + itb |
+| ✅ | `dev_zte_g7615` | `zte_g7615` | ZTE ZXHN G7615<br>*已实机验证，上游已恢复 PCIe/Wi-Fi 与 sysupgrade* | sysupgrade + itb |
+| ✅ | `dev_zte_f7005mv3` | `zte_f7005mv3` | ZTE ZXHN F7005MV3<br>*已实机验证，无 Wi-Fi 光猫* | sysupgrade + itb |
 | ✅ | `dev_zte_g7615av5` | `zte_g7615av5` | ZTE ZXHN G7615AV5<br>*已实机测试验收（LAN/5GHz/2.5G/Combo PON）* | sysupgrade + itb |
 | | `dev_zte_f7005tv3` | `zte_f7005tv3` | ZTE ZXHN F7005TV3<br>*中国电信 10G-EPON 无 Wi-Fi，2026-12-09 新增* | sysupgrade + itb |
 | | `dev_cmdc_hx5-9salite` | `cmdc_hx5-9salite` | CMDC HX5-9saLite<br>*OEM F627 V6.0* | sysupgrade + itb |
@@ -106,9 +106,9 @@ ZWRT-Build/
 
 定时构建编 `star_sg350h` + `zte_g7615` + `zte_f7005mv3` + `zte_g7615av5`，四台并行、一次出齐；面板前四台就是这四台。
 
-> **G7615 V1 已恢复 PCIe/Wi-Fi 与 `sysupgrade.bin`**：上游 `next` 在 2026-12-14/15 合入 `a89eb08`、`356d446`、`ce48c36` 等提交，重新启用设备树中的 `pcie0/pcie1/msi0/msi1/woe`（仅 `pcie2/msi2` 仍为 `disabled`），修复 ZX279132 冷启动 PCIe AXI 挂死、WAN DHCP/端口同步与 PVT hwmon，并默认装配原生 MT7916 Wi-Fi（`kmod-mt7915e`、`kmod-mt7916-firmware`、`wpad-openssl`、`zte-wlan-caldata`）与 `zte-meshd`/`luci-app-zmesh`。上游目前仍把 G7615 V1 标为测试/未实机验证机型，刷机前请确认能自行救砖。
+> **G7615 V1 已恢复 PCIe/Wi-Fi 与 `sysupgrade.bin`**：上游 `next` 在 2026-12-14/15 合入 `a89eb08`、`356d446`、`ce48c36` 等提交，重新启用设备树中的 `pcie0/pcie1/msi0/msi1/woe`（仅 `pcie2/msi2` 仍为 `disabled`），修复 ZX279132 冷启动 PCIe AXI 挂死、WAN DHCP/端口同步与 PVT hwmon，并默认装配原生 MT7916 Wi-Fi（`kmod-mt7915e`、`kmod-mt7916-firmware`、`wpad-openssl`、`zte-wlan-caldata`）与 `zte-meshd`/`luci-app-zmesh`。本仓库已将 G7615 V1 列为已实机验证机型，刷机前仍请确认能自行救砖。
 >
-> **带 Wi-Fi 的 PON 机型状态**：G7615AV5 已完成实机测试验收；F7615MV30 已实机验证刷机/Wi-Fi/USB，O5 待带纤实测；G7715V5 已实机验证持久化 NAND/PON/USB，Wi-Fi 7 QCN9224 仍待修复；其余带 Wi-Fi 机型（G7615、SK-D849N CU、F7615UV3b、F7615MV3、G7615V2）上游仍标测试/实机验证中。
+> **带 Wi-Fi 的 PON 机型状态**：G7615 与 G7615AV5 已完成实机验证；F7615MV30 已实机验证刷机/Wi-Fi/USB，O5 待带纤实测；G7715V5 已实机验证持久化 NAND/PON/USB，Wi-Fi 7 QCN9224 仍待修复；其余带 Wi-Fi 机型（SK-D849N CU、F7615UV3b、F7615MV3、G7615V2）上游仍标测试/实机验证中。
 >
 > **G7715V5 持久化 NAND 提示**：现已产出 `sysupgrade.bin` + `initramfs.itb`，但采用 16 MiB kernel + 217 MiB 全 UBI 布局，会覆盖原厂 `kernel2/rootfs2` 等分区，已无原厂双系统后路，刷前务必备份原厂固件。
 
@@ -226,17 +226,17 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 固件同时启用官方在线源与本仓库自建源，两者并存：
 
 - 官方源：`/etc/apk/repositories.d/distfeeds.list`（`base` + `packages` / `luci` / `routing` / `telephony`，只有用户态包/插件，不含 kmods）
-- 自建源：`/etc/apk/repositories.d/zwrt-builder.list`，按 OpenWrt feed 分目录提供本次编译的全部产物（**含 kmod 内核模块**）：
-  `packages/aarch64_cortex-a53/{base,luci,packages,routing}/packages.adb` 与 `targets/zte/zx279133/packages/packages.adb`（未构建的 feed 不会写入固件列表）
+- 自建源：`/etc/apk/repositories.d/zwrt-builder.list`，**按机型独立**，只指向本机型的源目录（**含 kmod 内核模块**）：
+  `repos/<机型>/packages/aarch64_cortex-a53/{base,luci,packages,routing}/packages.adb` 与 `repos/<机型>/targets/zte/zx279133/packages/packages.adb`（未构建的 feed 不会写入固件列表）
 
-沿用上游 OpenWrt「按目录放 `.apk` + 同目录 `packages.adb`」的 feed 结构。编译阶段每个机型把本次产出的 `.apk`（含 `kmod-*`）按 `bin/` 原目录结构打包上传 `ZWRT-PKGS-<机型>-<run>`；`deploy-pages` 下载所有机型的软件包集合后合并去重：同名同版本且内容一致的包只保留一份，内容不一致的包（如各机型专属 `base-files`）按优先机型 `star_sg350h` 保留并在 `merge-report.json` 记录；随后用固定私钥 `APK_SIGNING_KEY` 为每个 feed 目录重新生成签名索引 `packages.adb`。固件内置对应的 `/etc/apk/keys/public-key.pem`，可校验这里的包；固件内 `zwrt-builder.list` 按 `tmp/.packageinfo` 检测实际启用的 feed 自动生成，避免引用不存在的目录。
+沿用上游 OpenWrt「按目录放 `.apk` + 同目录 `packages.adb`」的 feed 结构。编译阶段每个机型把本次产出的 `.apk`（含 `kmod-*`）按 `bin/` 原目录结构打包上传 `ZWRT-PKGS-<机型>-<run>`；`deploy-pages` 下载各机型软件包集合后**不再跨机型合并**，而是按机型分别复制到 `repos/<机型>/`，再用固定私钥 `APK_SIGNING_KEY` 为该机型的每个 feed 目录重新生成签名索引 `packages.adb`。各机型专属包（`base-files`、板级脚本、kmod、Wi-Fi 固件等）互不覆盖，设备也只会看到本机型的包。固件内置对应的 `/etc/apk/keys/public-key.pem`，可校验这里的包；固件内 `zwrt-builder.list` 按 `--device` 与 `tmp/.packageinfo` 检测实际启用的 feed 自动生成，避免引用不存在的目录。
 
 Pages 门户（`https://<owner>.github.io/<repo>/`）采用与 nattsu39/ZWRT-builder 相同的界面结构：
 
 - **版本状态卡片**：当前编译上游 Commit、远程 `fxfall/ZWRT@next` 最新 Commit 对比、当前工作流 Commit
-- **最新固件下载**：只展示 `configs/devices.json` 中登记的机型（当前为 `star_sg350h`、`zte_f7005mv3`、`zte_g7615`、`zte_g7615av5` 四款）；其他机型已从门户数据中删除，如需展示需在 `configs/devices.json` 补充条目并在 Actions 勾选编译。支持按已实机验证 / 无 Wi-Fi 光猫 / Wi-Fi 6 mt76 筛选与搜索，并列出最近 12 次 Release 历史
-- **在线 APK 软件源**：feed 目录表、可搜索/折叠的包目录树、单包直链、`packages.adb` 与 `public-key.pem` 下载
-- 同时输出 `releases.json`、`packages-tree.json`、`zwrt-builder.list`，并为每个 feed 目录生成静态 `index.html` 防止直接访问 404
+- **最新固件下载**：只展示 `configs/devices.json` 中登记的机型（当前为 `star_sg350h`、`zte_f7005mv3`、`zte_g7615`、`zte_g7615av5` 四款）；其他机型已从门户数据中删除，如需展示需在 `configs/devices.json` 补充条目并在 Actions 勾选编译。四款机型均标记为已实机验证，页面仅保留机型名称 / profile 搜索（已取消状态与类型筛选按钮），并列出最近 12 次 Release 历史
+- **在线 APK 软件源**：按机型分标签切换，每个机型展示独立 feed 目录表、可搜索/折叠的包目录树、单包直链、`packages.adb` 与 `zwrt-builder.list` 下载
+- 同时输出 `releases.json`、`packages-tree.json`（按机型分节）、`merge-report.json`，并为每个机型的每个 feed 目录生成静态 `index.html` 防止直接访问 404
 
 **启用前提**：
 
@@ -267,7 +267,7 @@ apk add luci-app-zmesh          # 或换成自建源里的任意包名
 
 默认管理地址 `192.168.1.1`，用户 `root`，密码按上游默认（空）。刷机有风险，务必保留原厂固件备份。
 
-**G7615 V1 补充**：上游已恢复 PCIe/Wi-Fi 与 `sysupgrade.bin`，但 G7615 V1 目前仍属上游测试/未实机验证机型。刷前做好救砖准备，刷入后首次登录立即修改密码并保留一份 `sysupgrade -b` 的配置备份。
+**G7615 V1 补充**：上游已恢复 PCIe/Wi-Fi 与 `sysupgrade.bin`，本仓库已将其列为已实机验证机型。刷前做好救砖准备，刷入后首次登录立即修改密码并保留一份 `sysupgrade -b` 的配置备份。
 
 ---
 

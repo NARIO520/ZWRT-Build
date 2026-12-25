@@ -319,10 +319,10 @@ jobs:
           echo "enabled=true" >> "$GITHUB_OUTPUT"
           echo "[OK] 已载入固定 APK 签名密钥（固件公钥由 private-key.pem 派生）"
 
-      # 自建 Pages 源按 OpenWrt feed 分目录（packages/<arch>/{base,luci,packages,routing} +
-      # targets/zte/zx279133/packages），各目录独立签名 packages.adb；固件内写入 zwrt-builder.list。
+      # 自建 Pages 源按机型独立（repos/<机型>/packages/<arch>/{base,luci,packages,routing} +
+      # repos/<机型>/targets/zte/zx279133/packages），各目录独立签名 packages.adb；固件内写入 zwrt-builder.list。
       # distfeeds.list 由上游 feeds.mk 按 CONFIG_PER_FEED_REPO + FEED_* 生成，官方源保留，两者并存。
-      # 实际启用的 feed 会在 defconfig 后由 scripts/gen-apk-repo-list.py 按 tmp/.packageinfo 重写。
+      # 实际启用的 feed 会在 defconfig 后由 scripts/gen-apk-repo-list.py 按 --device 与 tmp/.packageinfo 重写。
       - name: 写入在线软件源配置
         if: ${{ !inputs.check_only }}
         env:
@@ -337,14 +337,15 @@ jobs:
           repo_list="files/etc/apk/repositories.d/zwrt-builder.list"
           if [ "${APK_REPO_ENABLED:-false}" = "true" ]; then
             {
-              echo "# ZWRT-Build 在线 APK 软件源（构建时生成，与官方 distfeeds.list 并存）"
+              echo "# ZWRT-Build 在线 APK 软件源（构建时按机型生成，与官方 distfeeds.list 并存）"
               echo "# Portal: ${pages_base}/"
+              echo "# Device: ${DEVICE}"
               for feed in base luci packages routing; do
-                echo "${pages_base}/packages/aarch64_cortex-a53/${feed}/packages.adb"
+                echo "${pages_base}/repos/${DEVICE}/packages/aarch64_cortex-a53/${feed}/packages.adb"
               done
-              echo "${pages_base}/targets/zte/zx279133/packages/packages.adb"
+              echo "${pages_base}/repos/${DEVICE}/targets/zte/zx279133/packages/packages.adb"
             } > "$repo_list"
-            echo "[i] 自建 Pages 源（按 feed 分目录）: ${pages_base}/packages/aarch64_cortex-a53/<feed>/packages.adb"
+            echo "[i] 自建 Pages 源（按机型独立）: ${pages_base}/repos/${DEVICE}/packages/aarch64_cortex-a53/<feed>/packages.adb"
           else
             printf '%s\n' '# 在线软件源未启用（未配置 secrets.APK_SIGNING_KEY）' > "$repo_list"
             echo "[i] 未配置 APK_SIGNING_KEY，自建源置空（官方源仍保留）"
@@ -589,6 +590,7 @@ jobs:
           pages_base="https://${pages_owner,,}.github.io/${GITHUB_REPOSITORY#*/}"
           python3 "$GITHUB_WORKSPACE/cfg/scripts/gen-apk-repo-list.py" \
             --zwrt-dir . \
+            --device "$DEVICE" \
             --base-url "$pages_base" \
             --out files/etc/apk/repositories.d/zwrt-builder.list
           echo "[OK] 固件内 zwrt-builder.list:"
@@ -723,7 +725,7 @@ jobs:
           cp .config "upload/config-${DEVICE}.txt"
 
           # 在线软件源产物：把本次编译出的全部 .apk（含 kmod）按上游 bin/ 目录结构原样打包，
-          # 交给 deploy-pages 合并各机型并按 feed 分目录统一签名 packages.adb。
+          # 交给 deploy-pages 按机型独立发布到 repos/<机型>/ 并分别按 feed 目录签名 packages.adb。
           if [ "${APK_REPO_ENABLED:-false}" = "true" ] && [ "${SHOULD_PUBLISH:-false}" = "true" ]; then
             bundle="$BUILD_DIR/pkg-bundle"
             rm -rf "$bundle"
@@ -734,7 +736,7 @@ jobs:
             if [ -d bin/packages/aarch64_cortex-a53 ]; then
               cp -a bin/packages/aarch64_cortex-a53/. "$bundle/bin/packages/aarch64_cortex-a53/"
             fi
-            # 只保留 .apk，去掉旧索引/其它元数据；签名在 deploy-pages 合并后统一进行
+            # 只保留 .apk，去掉旧索引/其它元数据；签名在 deploy-pages 按机型独立发布时进行
             find "$bundle/bin" -type f ! -name '*.apk' -delete
             find "$bundle/bin" -type d -empty -delete
             apk_collected=$(find "$bundle/bin" -type f -name '*.apk' | wc -l)
@@ -885,7 +887,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # 供 deploy-pages 按目录汇总：本机型独立 feed 目录（含签名 packages.adb）与公钥
+      # 供 deploy-pages 发布到 repos/<机型>/：本机型独立 feed 原始 .apk 与公钥
       - name: 上传软件包集合（供在线软件源发布）
         if: ${{ (inputs.release || github.event_name == 'schedule') && !inputs.check_only && steps.apksign.outputs.enabled == 'true' }}
         uses: actions/upload-artifact@v4
@@ -910,12 +912,12 @@ jobs:
           fail_on_unmatched_files: true
           body_path: /mnt/wrt/repo/upload/release-notes.md
 
-  # 合并本次各机型上传的原始 APK feed（含 kmod），按 feed 分目录签名 packages.adb 并部署 Pages 门户
-  #   https://<owner>.github.io/<repo>/packages/aarch64_cortex-a53/<feed>/packages.adb
-  #   https://<owner>.github.io/<repo>/targets/zte/zx279133/packages/packages.adb
-  #   https://<owner>.github.io/<repo>/zwrt-builder.list
+  # 按机型独立发布本次各机型上传的原始 APK feed（含 kmod），各机型分别按 feed 目录签名 packages.adb 并部署 Pages 门户
+  #   https://<owner>.github.io/<repo>/repos/<机型>/packages/aarch64_cortex-a53/<feed>/packages.adb
+  #   https://<owner>.github.io/<repo>/repos/<机型>/targets/zte/zx279133/packages/packages.adb
+  #   https://<owner>.github.io/<repo>/repos/<机型>/zwrt-builder.list
   #   https://<owner>.github.io/<repo>/public-key.pem
-  # 与官方 distfeeds.list 并存；门户包含版本状态卡片、固件下载列表、Release 历史与可搜索包目录树
+  # 与官方 distfeeds.list 并存；门户包含版本状态卡片、固件下载列表、Release 历史与按机型分标签的包目录树
   deploy-pages:
     name: 发布在线软件源与 Pages 门户
     needs: [prepare, build]
@@ -970,7 +972,7 @@ jobs:
           run-id: ${{ inputs.publish_run_id || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 合并各机型软件包并按 feed 签名
+      - name: 按机型独立发布软件包并按 feed 签名
         if: ${{ steps.key.outputs.enabled == 'true' }}
         id: merge
         env:
@@ -991,16 +993,15 @@ jobs:
             --site site \
             --arch aarch64_cortex-a53 \
             --target zte/zx279133 \
-            --canonical star_sg350h \
             --meta-out /tmp/apk-merge.env
           rc=$?
           set -e
           if [ "$rc" -eq 3 ]; then
-            echo "::warning title=在线软件源未发布::合并后没有可用的软件源（没有 .apk）"
+            echo "::warning title=在线软件源未发布::发布后没有可用的软件源（没有 .apk）"
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           elif [ "$rc" -ne 0 ]; then
-            echo "::error::合并/签名软件源失败（exit $rc）"
+            echo "::error::按机型发布/签名软件源失败（exit $rc）"
             exit "$rc"
           fi
           cat /tmp/apk-merge.env >> "$GITHUB_OUTPUT"
@@ -1029,8 +1030,7 @@ jobs:
             --builder-sha "${{ github.sha }}" \
             --builder-ref "${{ github.ref_name }}" \
             --run-id "${{ github.run_number }}" \
-            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-            --merge-conflicts "${{ steps.merge.outputs.conflicts || 0 }}"
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       - name: 上传 Pages 站点
         if: ${{ steps.key.outputs.enabled == 'true' && steps.merge.outputs.ready == 'true' }}
@@ -1050,15 +1050,14 @@ jobs:
           PKG_COUNT: ${{ steps.merge.outputs.apk_count }}
           FEED_COUNT: ${{ steps.merge.outputs.feed_count }}
           TOTAL_MB: ${{ steps.merge.outputs.site_mb }}
-          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
         run: |
           {
             echo "## 在线软件源与 Pages 门户"
             echo "- 门户：$PAGE_URL/"
-            echo "- 软件源目录：packages/aarch64_cortex-a53/<feed>/packages.adb 与 targets/zte/zx279133/packages/packages.adb"
-            echo "- 固件内列表：/etc/apk/repositories.d/zwrt-builder.list（$PAGE_URL/zwrt-builder.list）"
+            echo "- 软件源目录（按机型独立）：repos/<机型>/packages/aarch64_cortex-a53/<feed>/packages.adb 与 repos/<机型>/targets/zte/zx279133/packages/packages.adb"
+            echo "- 固件内列表：/etc/apk/repositories.d/zwrt-builder.list（对应 $PAGE_URL/repos/<机型>/zwrt-builder.list）"
             echo "- feed：$FEED_COUNT 个，APK（含 kmod）：$PKG_COUNT 个，站点约 $TOTAL_MB MiB"
-            echo "- 跨机型同名包冲突：$CONFLICTS 项（内容一致自动去重；不一致按优先机型保留，详情见 merge-report.json）"
+            echo "- 按机型独立发布：各机型专属包（base-files、板级脚本、kmod、Wi-Fi 固件等）互不覆盖，详情见 merge-report.json"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # 编译结束后统一清理：每个机型保留最近几次（artifact / Release / dl 缓存）

@@ -2,11 +2,12 @@
 """生成 ZWRT-Build 的 GitHub Pages 门户。
 
 输出（位于 --site-dir）：
-  - index.html            仪表盘：版本状态卡片、全机型最新固件下载列表、Release 历史、
-                          在线 APK 软件源目录表、可搜索包目录树与单包直链
+  - index.html            仪表盘：版本状态卡片、最新固件下载列表、Release 历史、
+                          按机型分标签的 APK 软件源目录表、可搜索包目录树与单包直链
   - releases.json         固件发布元数据（供页面与外部读取）
-  - packages-tree.json    全部 .apk 与 packages.adb 的目录树
-  - zwrt-builder.list     各 feed 的 packages.adb 地址清单
+  - packages-tree.json    按机型分节的 .apk 与 packages.adb 目录树
+  - zwrt-builder.list     全部机型 feed 的 packages.adb 地址清单
+  - repos/<机型>/zwrt-builder.list  该机型专用的 packages.adb 地址清单
   - <feed_dir>/index.html 每个软件源目录的静态目录页，避免直接访问 404
 """
 
@@ -176,8 +177,10 @@ def collect_releases(
     return inventory, recent
 
 
-def build_package_tree(site_dir: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def scan_device_tree(device: str, device_dir: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """扫描单个机型的 repos/<device>/ 目录，返回其目录树节点与 feed 列表。"""
     feeds: list[dict[str, Any]] = []
+    rel_root = f"repos/{device}"
 
     def scan_dir(path: Path, rel: str) -> dict[str, Any] | None:
         children_dirs: list[dict[str, Any]] = []
@@ -185,7 +188,7 @@ def build_package_tree(site_dir: Path) -> tuple[dict[str, Any], list[dict[str, A
         total_files = 0
         total_bytes = 0
         for item in sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-            if item.name in ("index.html", "merge-report.json"):
+            if item.name in ("index.html", "merge-report.json", "zwrt-builder.list"):
                 continue
             item_rel = f"{rel}/{item.name}" if rel else item.name
             if item.is_dir():
@@ -215,6 +218,7 @@ def build_package_tree(site_dir: Path) -> tuple[dict[str, Any], list[dict[str, A
             apk_cnt = sum(1 for f in files if f["is_apk"])
             feeds.append(
                 {
+                    "device": device,
                     "dir": rel,
                     "index_path": f"{rel}/packages.adb",
                     "browse_path": f"{rel}/index.html",
@@ -237,26 +241,55 @@ def build_package_tree(site_dir: Path) -> tuple[dict[str, Any], list[dict[str, A
     root_dirs: list[dict[str, Any]] = []
     grand_files = 0
     grand_bytes = 0
-    for top in ("targets", "packages"):
-        p = site_dir / top
+    for top in ("packages", "targets"):
+        p = device_dir / top
         if p.is_dir():
-            node = scan_dir(p, top)
+            node = scan_dir(p, f"{rel_root}/{top}")
             if node is not None:
                 root_dirs.append(node)
                 grand_files += node["file_count"]
                 grand_bytes += node["total_bytes"]
 
-    tree = {
-        "name": "/",
-        "path": "",
+    if grand_files == 0:
+        return None, []
+    feeds.sort(key=lambda x: x["dir"])
+    node = {
+        "name": device,
+        "path": rel_root,
         "file_count": grand_files,
         "total_bytes": grand_bytes,
         "total_human": human_size(grand_bytes),
         "dirs": root_dirs,
         "files": [],
     }
-    feeds.sort(key=lambda x: x["dir"])
-    return tree, feeds
+    return node, feeds
+
+
+def build_package_tree(site_dir: Path) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], list[str]]:
+    """按机型扫描 repos/<机型>/，返回按机型分节的目录树、按机型的 feed 表与机型顺序。"""
+    tree_by_device: dict[str, dict[str, Any]] = {}
+    feeds_by_device: dict[str, list[dict[str, Any]]] = {}
+    device_order: list[str] = []
+    repos_dir = site_dir / "repos"
+    if repos_dir.is_dir():
+        for dev_dir in sorted(p for p in repos_dir.iterdir() if p.is_dir()):
+            node, feeds = scan_device_tree(dev_dir.name, dev_dir)
+            if node is None:
+                continue
+            tree_by_device[dev_dir.name] = node
+            feeds_by_device[dev_dir.name] = feeds
+            device_order.append(dev_dir.name)
+
+    grand_files = sum(n["file_count"] for n in tree_by_device.values())
+    grand_bytes = sum(n["total_bytes"] for n in tree_by_device.values())
+    tree = {
+        "file_count": grand_files,
+        "total_bytes": grand_bytes,
+        "total_human": human_size(grand_bytes),
+        "device_order": device_order,
+        "devices": tree_by_device,
+    }
+    return tree, feeds_by_device, device_order
 
 
 def write_directory_indexes(site_dir: Path, node: dict[str, Any]) -> None:
@@ -436,11 +469,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </header>
 
   <div class="notice">
-    <strong>刷机提示：</strong>本仓库固件均由 GitHub Actions 自动云编译产出（上游 <code>__UPSTREAM_REPO__@__UPSTREAM_BRANCH__</code>），共 <strong>__DEVICE_COUNT__</strong> 款 ZWRT 机型，其中 <strong>__TESTED_COUNT__</strong> 款已有实机验证记录，其余 <strong>__UNTESTED_COUNT__</strong> 款尚未实机验证。刷机前请务必核对机型、备份原厂固件与配置，并确认可自行救砖。
+    <strong>刷机提示：</strong>本仓库固件均由 GitHub Actions 自动云编译产出（上游 <code>__UPSTREAM_REPO__@__UPSTREAM_BRANCH__</code>），共 <strong>__DEVICE_COUNT__</strong> 款 ZWRT 机型，__NOTICE_DEVICE_TEXT__。刷机前请务必核对机型、备份原厂固件与配置，并确认可自行救砖。
   </div>
 
   <div class="notice-info">
-    <strong>在线 APK 软件源：</strong>固件内置 <code>/etc/apk/repositories.d/zwrt-builder.list</code> 与签名公钥 <code>/etc/apk/keys/public-key.pem</code>，按 feed 分目录提供全部编译产物（含 kmod 内核模块），与官方源并存。
+    <strong>在线 APK 软件源：</strong>固件内置 <code>/etc/apk/repositories.d/zwrt-builder.list</code> 与签名公钥 <code>/etc/apk/keys/public-key.pem</code>，按机型独立、按 feed 分目录提供本机型的编译产物（含 kmod 内核模块），与官方源并存。
   </div>
 
   <!-- 1. Build & Remote Commit SHA Cards -->
@@ -483,10 +516,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </h2>
 
   <div class="toolbar">
-    <button class="btn active" data-fw-filter="all" type="button">全部</button>
-    <button class="btn" data-fw-filter="tested" type="button">已实机验证</button>
-    <button class="btn" data-fw-filter="pon-nowifi" type="button">无 Wi-Fi 光猫</button>
-    <button class="btn" data-fw-filter="mt76" type="button">Wi-Fi 6 开源 mt76</button>
     <input id="fw-search" type="search" placeholder="搜索机型名称或 profile..." autocomplete="off">
   </div>
 
@@ -518,40 +547,43 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </details>
 
-  <!-- 3. Online APK Software Repository -->
+  <!-- 3. Online APK Software Repository (per device) -->
   <h2>
-    <span>在线 APK 软件源（编译时已预置到固件）</span>
-    <span class="muted">共 __TOTAL_APKS__ 个 <code>.apk</code></span>
+    <span>在线 APK 软件源（按机型独立，编译时已预置到固件）</span>
+    <span class="muted" id="repo-apk-count">共 __TOTAL_APKS__ 个 <code>.apk</code></span>
   </h2>
   <p class="muted" style="margin:.25rem 0 .6rem">
-    本流水线固件编译时已预置软件源配置 <code>/etc/apk/repositories.d/zwrt-builder.list</code> 与对应签名公钥 <code>/etc/apk/keys/public-key.pem</code>，刷入后直接运行 <code>apk update</code> 即可按需安装（含 kmod 内核模块）。
+    每个机型拥有独立的 <code>repos/&lt;机型&gt;/</code> 软件源，固件只指向本机型的 <code>/etc/apk/repositories.d/zwrt-builder.list</code> 与签名公钥 <code>/etc/apk/keys/public-key.pem</code>，刷入后直接运行 <code>apk update</code> 即可安装（含 kmod 内核模块，各机型专属包互不覆盖）。
   </p>
+  <div class="toolbar" id="device-tabs">__DEVICE_TABS__</div>
   <div class="toolbar" style="margin-bottom:.4rem">
     <button class="btn btn-sm" type="button" data-copy="apk update">复制更新命令</button>
-    <button class="btn btn-sm" type="button" data-copy="wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/zwrt-builder.list &amp;&amp; apk update">复制重置软件源命令</button>
-    <a class="btn btn-sm" href="zwrt-builder.list" download>下载 zwrt-builder.list</a>
-    <a class="btn btn-sm" href="public-key.pem" download>下载 public-key.pem</a>
+    <button class="btn btn-sm" id="btn-copy-reset" type="button" data-copy="wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/__REPO_LIST__ &amp;&amp; apk update">复制重置软件源命令</button>
+    <a class="btn btn-sm" id="link-repo-list" href="__REPO_LIST__" download>下载 zwrt-builder.list</a>
     <a class="btn btn-sm" href="releases.json">releases.json</a>
     <a class="btn btn-sm" href="packages-tree.json">packages-tree.json</a>
+    <a class="btn btn-sm" href="merge-report.json">merge-report.json</a>
   </div>
-  <pre># 固件已内置软件源与公钥，刷机后直接更新并按需安装：
+  <pre># 固件已内置本机型软件源与公钥，刷机后直接更新并按需安装：
 apk update
 
-# 如需手动覆盖/更新软件源列表：
-wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/zwrt-builder.list &amp;&amp; apk update</pre>
+# 如需手动覆盖/更新本机型软件源列表：
+wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__BASE_URL__/__REPO_LIST__</span> &amp;&amp; apk update</pre>
 
   <div class="table-wrap">
     <table>
       <thead><tr><th>软件源目录（点击直接浏览）</th><th>索引文件</th><th>APK 数量</th><th>总大小</th></tr></thead>
-      <tbody>__FEED_ROWS__</tbody>
+      <tbody id="feed-rows-tbody">__FEED_ROWS__</tbody>
     </table>
   </div>
 
-  <!-- 4. Interactive Package Directory Tree -->
+  <!-- 4. Interactive Package Directory Tree (grouped by device) -->
   <h2>
-    <span>包目录树（单个包直接下载）</span>
+    <span>包目录树（按机型分类 · 单个包直接下载）</span>
     <span class="muted" id="tree-stats">加载中...</span>
   </h2>
+
+  <div class="toolbar" id="tree-device-tabs">__TREE_DEVICE_TABS__</div>
 
   <div class="toolbar">
     <input id="pkg-search" type="search" placeholder="搜索包名或路径（按 / 聚焦，如 prism、lumen、kmod-fs、ddns）..." autocomplete="off">
@@ -571,6 +603,7 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/zwrt-builder.lis
   <script>
     const SITE_META = __SITE_META_JSON__;
     const BASE_URL = __BASE_URL_JSON__;
+    const REPO_DATA = __REPO_DATA_JSON__;
 
     function escHtml(s) {
       return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -664,21 +697,15 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/zwrt-builder.lis
     updateRemoteCard(SITE_META.remote_zwrt_sha || '', SITE_META.remote_zwrt_msg || '', SITE_META.remote_zwrt_date || '', false);
     fetchRemoteHead();
 
-    // --- 2. Latest Firmware Table ---
+    // --- 2. Latest Firmware Table（仅保留机型名称 / profile 搜索） ---
     let FW_DATA = [];
-    let FW_FILTER = 'all';
 
     function renderFirmwareTable() {
       const tbody = document.getElementById('fw-tbody');
       const q = document.getElementById('fw-search').value.trim().toLowerCase();
       const filtered = FW_DATA.filter(row => {
-        if (FW_FILTER === 'tested' && !row.tested) return false;
-        if (FW_FILTER === 'pon-nowifi' && row.category !== 'pon-nowifi') return false;
-        if (FW_FILTER === 'routers' && row.category !== 'routers') return false;
-        if (FW_FILTER === 'mt76' && row.wifi_variant !== 'mt76') return false;
-        if (FW_FILTER === 'ath12k' && row.wifi_variant !== 'ath12k') return false;
         if (q) {
-          const hay = `${row.name} ${row.slug} ${row.wifi_variant} ${row.note}`.toLowerCase();
+          const hay = `${row.name} ${row.slug}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -741,14 +768,6 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/zwrt-builder.lis
       }).join('');
     }
 
-    document.querySelectorAll('[data-fw-filter]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('[data-fw-filter]').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        FW_FILTER = btn.dataset.fwFilter;
-        renderFirmwareTable();
-      });
-    });
     document.getElementById('fw-search').addEventListener('input', renderFirmwareTable);
 
     fetch('releases.json')
@@ -774,8 +793,41 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/zwrt-builder.lis
         document.getElementById('fw-tbody').innerHTML = '<tr><td colspan="4" class="tree-empty">无法加载 releases.json</td></tr>';
       });
 
-    // --- 3. Interactive Package Directory Tree ---
+    // --- 3. Per-device APK Repositories & Interactive Package Directory Tree ---
+    let PACKAGE_TREE_DATA = null;
     let PKG_TREE = null;
+    let ACTIVE_DEVICE = REPO_DATA.device_order[0] || '';
+
+    function feedRowsHtml(feeds) {
+      return feeds.map(f =>
+        `<tr><td><a href="${escHtml(f.browse_path)}"><code>${escHtml(f.dir)}/</code></a></td>`
+        + `<td><a href="${escHtml(f.index_path)}" download><code>packages.adb</code></a></td>`
+        + `<td>${f.apk_count}</td>`
+        + `<td class="mono">${escHtml(f.total_human)}</td></tr>`
+      ).join('');
+    }
+
+    function selectRepoDevice(device) {
+      if (!device || !REPO_DATA.devices.includes(device)) return;
+      ACTIVE_DEVICE = device;
+      document.querySelectorAll('[data-repo-device]').forEach(b => {
+        b.classList.toggle('active', b.dataset.repoDevice === device);
+      });
+      const feeds = REPO_DATA.feeds[device] || [];
+      const apkTotal = feeds.reduce((a, f) => a + f.apk_count, 0);
+      document.getElementById('repo-apk-count').innerHTML = `${apkTotal} 个 <code>.apk</code>`;
+      document.getElementById('feed-rows-tbody').innerHTML = feedRowsHtml(feeds);
+      const listPath = `repos/${device}/zwrt-builder.list`;
+      document.getElementById('btn-copy-reset').setAttribute(
+        'data-copy', `wget -qO /etc/apk/repositories.d/zwrt-builder.list ${BASE_URL}/${listPath} && apk update`
+      );
+      document.getElementById('link-repo-list').setAttribute('href', listPath);
+      document.getElementById('repo-reset-url').textContent = `${BASE_URL}/${listPath}`;
+    }
+
+    document.querySelectorAll('[data-repo-device]').forEach(btn => {
+      btn.addEventListener('click', () => selectRepoDevice(btn.dataset.repoDevice));
+    });
 
     function highlight(text, q) {
       const safe = escHtml(text);
@@ -825,30 +877,69 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/zwrt-builder.lis
         : '';
 
       return `<details class="tree-dir"${openAttr}>`
-        + `<summary><span>📁 <code>${escHtml(node.name)}/</code></span>`
+        + `<summary><span>📁 <code>${escHtml(node.label || node.name)}/</code></span>`
         + `<span class="muted" style="font-weight:400;font-size:.82rem">(${node._count} 项 · ${escHtml(node.total_human)})</span>${browseLink}</summary>`
         + `<div class="tree-children">${dirsHtml}${filesHtml}</div>`
         + `</details>`;
     }
 
+    let TREE_DEVICE = 'all';
+
+    function currentTreeRoot() {
+      const devices = PACKAGE_TREE_DATA?.devices || {};
+      if (TREE_DEVICE !== 'all' && devices[TREE_DEVICE]) {
+        return devices[TREE_DEVICE];
+      }
+      return {
+        name: '/',
+        path: '',
+        file_count: PACKAGE_TREE_DATA?.file_count || 0,
+        total_bytes: PACKAGE_TREE_DATA?.total_bytes || 0,
+        total_human: PACKAGE_TREE_DATA?.total_human || '-',
+        dirs: Object.entries(devices).map(([slug, node]) => ({
+          ...node,
+          label: node.label || `${REPO_DATA.device_names[slug] || slug} · ${slug}`,
+        })),
+        files: [],
+      };
+    }
+
+    function selectTreeDevice(device) {
+      if (device !== 'all' && !PACKAGE_TREE_DATA?.devices?.[device]) return;
+      TREE_DEVICE = device;
+      document.querySelectorAll('[data-tree-device]').forEach(b => {
+        b.classList.toggle('active', b.dataset.treeDevice === device);
+      });
+      renderPackageTree();
+    }
+
+    document.querySelectorAll('[data-tree-device]').forEach(btn => {
+      btn.addEventListener('click', () => selectTreeDevice(btn.dataset.treeDevice));
+    });
+
     function renderPackageTree() {
-      if (!PKG_TREE) return;
+      const root = currentTreeRoot();
+      if (!root || !root.dirs?.length) return;
       const box = document.getElementById('pkg-tree');
       const q = document.getElementById('pkg-search').value.trim().toLowerCase();
       const apkOnly = document.getElementById('chk-apk-only').checked;
 
-      const filtered = filterNode(PKG_TREE, q, apkOnly);
+      const filtered = filterNode(root, q, apkOnly);
       if (!filtered || !filtered.dirs.length) {
         document.getElementById('tree-stats').textContent = '0 项匹配';
         box.innerHTML = '<div class="tree-empty">没有找到匹配的软件包。</div>';
         return;
       }
 
+      const deviceHint = TREE_DEVICE === 'all'
+        ? ` · ${root.dirs.length} 款机型`
+        : ` · ${root.label || TREE_DEVICE}`;
       document.getElementById('tree-stats').textContent = q
-        ? `命中 ${filtered._count} 个文件（共 ${PKG_TREE.file_count} 个）`
-        : `共 ${filtered._count} 个文件 · ${PKG_TREE.total_human}`;
+        ? `命中 ${filtered._count} 个文件（当前视图共 ${root.file_count} 个）`
+        : `共 ${filtered._count} 个文件 · ${root.total_human}${deviceHint}`;
 
-      box.innerHTML = filtered.dirs.map(d => renderDirHtml(d, q, !q)).join('');
+      const defaultOpen = Boolean(q) || TREE_DEVICE !== 'all';
+      box.innerHTML = filtered.dirs.map(d => renderDirHtml(d, q, defaultOpen)).join('');
       box.querySelectorAll('[data-copy-url]').forEach(btn => {
         btn.addEventListener('click', () => copyText(btn.getAttribute('data-copy-url'), '已复制单包下载直链'));
       });
@@ -876,7 +967,7 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/zwrt-builder.lis
     fetch('packages-tree.json')
       .then(r => r.json())
       .then(data => {
-        PKG_TREE = data;
+        PACKAGE_TREE_DATA = data;
         renderPackageTree();
       })
       .catch(() => {
@@ -888,11 +979,19 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list __BASE_URL__/zwrt-builder.lis
 """
 
 
-def render_index_html(meta: dict[str, Any], feeds: list[dict[str, Any]], base_url: str) -> str:
+def render_index_html(
+    meta: dict[str, Any],
+    feeds_by_device: dict[str, list[dict[str, Any]]],
+    device_order: list[str],
+    base_url: str,
+) -> str:
     esc = html.escape
-    total_apks = sum(f["apk_count"] for f in feeds)
+    device_names = meta.get("device_names") or {}
+    first_device = device_order[0] if device_order else ""
+    first_feeds = feeds_by_device.get(first_device, [])
+    total_apks = sum(f["apk_count"] for feeds in feeds_by_device.values() for f in feeds)
     feed_rows = []
-    for f in feeds:
+    for f in first_feeds:
         feed_rows.append(
             f'<tr>'
             f'<td><a href="{esc(f["browse_path"])}"><code>{esc(f["dir"])}/</code></a></td>'
@@ -901,11 +1000,37 @@ def render_index_html(meta: dict[str, Any], feeds: list[dict[str, Any]], base_ur
             f'<td class="mono">{esc(f["total_human"])}</td>'
             f'</tr>'
         )
+    device_tabs = [
+        f'<button class="btn{" active" if i == 0 else ""}" type="button" '
+        f'data-repo-device="{esc(dev)}" title="{esc(dev)}">{esc(device_names.get(dev, dev))}</button>'
+        for i, dev in enumerate(device_order)
+    ]
+    tree_device_tabs = [
+        '<button class="btn active" type="button" data-tree-device="all">全部机型</button>',
+        *[
+            f'<button class="btn" type="button" data-tree-device="{esc(dev)}" '
+            f'title="{esc(dev)}">{esc(device_names.get(dev, dev))}</button>'
+            for dev in device_order
+        ],
+    ]
+    repo_data = {
+        "devices": device_order,
+        "device_names": device_names,
+        "feeds": feeds_by_device,
+    }
+    if meta["untested_device_count"] == 0:
+        notice_device_text = f'其中 <strong>{meta["tested_device_count"]}</strong> 款均已有实机验证记录'
+    else:
+        notice_device_text = (
+            f'其中 <strong>{meta["tested_device_count"]}</strong> 款已有实机验证记录，'
+            f'其余 <strong>{meta["untested_device_count"]}</strong> 款尚未实机验证'
+        )
 
     raw_sha = meta.get("zwrt_sha") or ""
     remote_sha = meta.get("remote_zwrt_sha") or ""
     builder_sha = meta.get("builder_sha") or ""
     builder_repo = meta["builder_repo"]
+    repo_list_rel = f"repos/{first_device}/zwrt-builder.list" if first_device else "zwrt-builder.list"
     replace = {
         "__UPSTREAM_REPO__": esc(meta["upstream_repo"]),
         "__UPSTREAM_BRANCH__": esc(meta["upstream_branch"]),
@@ -928,10 +1053,15 @@ def render_index_html(meta: dict[str, Any], feeds: list[dict[str, Any]], base_ur
         "__DEVICE_COUNT__": str(meta["device_count"]),
         "__TESTED_COUNT__": str(meta["tested_device_count"]),
         "__UNTESTED_COUNT__": str(meta["untested_device_count"]),
+        "__NOTICE_DEVICE_TEXT__": notice_device_text,
         "__TOTAL_APKS__": str(total_apks),
         "__FEED_ROWS__": "".join(feed_rows),
+        "__DEVICE_TABS__": "".join(device_tabs),
+        "__TREE_DEVICE_TABS__": "".join(tree_device_tabs),
+        "__REPO_LIST__": esc(repo_list_rel),
         "__BASE_URL__": esc(base_url),
         "__BASE_URL_JSON__": json.dumps(base_url),
+        "__REPO_DATA_JSON__": json.dumps(repo_data, ensure_ascii=False).replace("</", "<\\/"),
         "__SITE_META_JSON__": json.dumps(meta, ensure_ascii=False).replace("</", "<\\/"),
     }
     page = HTML_TEMPLATE
@@ -948,14 +1078,13 @@ def main() -> int:
     ap.add_argument("--builder-repo", required=True)
     ap.add_argument("--upstream-repo", default="fxfall/ZWRT")
     ap.add_argument("--upstream-branch", default="next")
-    ap.add_argument("--profile", default="merged", help="APK 来源机型说明")
+    ap.add_argument("--profile", default="merged", help="APK 来源机型说明（形如 star_sg350h+zte_g7615）")
     ap.add_argument("--zwrt-sha", required=True)
     ap.add_argument("--kernel-ver", required=True)
     ap.add_argument("--builder-sha", default="")
     ap.add_argument("--builder-ref", default="main")
     ap.add_argument("--run-id", default="")
     ap.add_argument("--run-url", default="")
-    ap.add_argument("--merge-conflicts", type=int, default=0)
     ap.add_argument("--releases-json", default="", help="本地 releases JSON（离线测试）")
     ap.add_argument("--skip-remote-api", action="store_true")
     args = ap.parse_args()
@@ -1005,20 +1134,33 @@ def main() -> int:
             remote_msg = (cdata.get("commit") or {}).get("message") or ""
             remote_date = ((cdata.get("commit") or {}).get("committer") or {}).get("date") or ""
 
-    tree, feeds = build_package_tree(site_dir)
-    if not feeds:
-        print(f"ERROR: {site_dir} 下未找到任何 packages.adb 索引", file=sys.stderr)
+    tree, feeds_by_device, repo_devices = build_package_tree(site_dir)
+    if not feeds_by_device:
+        print(f"ERROR: {site_dir}/repos/<机型>/ 下未找到任何 packages.adb 索引", file=sys.stderr)
         return 1
 
-    write_directory_indexes(site_dir, tree)
+    for node in tree["devices"].values():
+        write_directory_indexes(site_dir, node)
 
-    (site_dir / "zwrt-builder.list").write_text(
-        "\n".join(f"{base_url}/{f['index_path']}" for f in feeds) + "\n",
-        encoding="utf-8",
-    )
+    device_names = {d["slug"]: d["name"] for d in devices}
+    for dev, node in tree["devices"].items():
+        node["label"] = f"{device_names.get(dev, dev)} · {dev}"
+
+    all_lines = ["# ZWRT-Build 在线 APK 软件源（按机型独立，汇总清单）"]
+    for device in repo_devices:
+        dev_lines = [f"{base_url}/{f['index_path']}" for f in feeds_by_device[device]]
+        (site_dir / "repos" / device / "zwrt-builder.list").write_text(
+            "\n".join(dev_lines) + "\n",
+            encoding="utf-8",
+        )
+        all_lines.extend(["", f"# {device}", *dev_lines])
+    (site_dir / "zwrt-builder.list").write_text("\n".join(all_lines) + "\n", encoding="utf-8")
 
     now = dt.datetime.now(dt.timezone.utc)
     meta = {
+        "repo_mode": "per-device",
+        "repo_devices": repo_devices,
+        "device_names": device_names,
         "builder_repo": args.builder_repo,
         "upstream_repo": args.upstream_repo,
         "upstream_branch": upstream_branch,
@@ -1037,7 +1179,6 @@ def main() -> int:
         "untested_device_count": sum(1 for r in inventory if not r.get("tested")),
         "mt76_device_count": sum(1 for r in inventory if r.get("wifi_variant") == "mt76"),
         "ath12k_device_count": sum(1 for r in inventory if r.get("wifi_variant") == "ath12k"),
-        "merge_conflicts": args.merge_conflicts,
         "built_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "built_at_display": now.strftime("%Y-%m-%d %H:%M UTC"),
     }
@@ -1050,12 +1191,13 @@ def main() -> int:
         json.dumps(tree, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
-    (site_dir / "index.html").write_text(render_index_html(meta, feeds, base_url), encoding="utf-8")
+    (site_dir / "index.html").write_text(render_index_html(meta, feeds_by_device, repo_devices, base_url), encoding="utf-8")
 
-    total_apks = sum(f["apk_count"] for f in feeds)
+    feed_count = sum(len(fs) for fs in feeds_by_device.values())
+    total_apks = sum(f["apk_count"] for fs in feeds_by_device.values() for f in fs)
     published = sum(1 for r in inventory if r["latest"])
     print(f"=== Pages 门户已生成：{site_dir} ===")
-    print(f"feed: {len(feeds)} 个，apk: {total_apks} 个，目录树总大小: {tree['total_human']}")
+    print(f"机型软件源: {len(repo_devices)} 个，feed: {feed_count} 个，apk: {total_apks} 个，目录树总大小: {tree['total_human']}")
     print(f"门户展示机型: {len(inventory)} 款（configs 登记 {len(devices)} 款），其中已匹配 Release: {published}/{len(inventory)}")
     print(f"编译上游: {args.zwrt_sha[:8]} | 远程 {upstream_branch}: {remote_sha[:8] if remote_sha else 'N/A'}")
     return 0
