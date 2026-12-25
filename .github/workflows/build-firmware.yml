@@ -321,6 +321,8 @@ jobs:
 
       # 只写 customfeeds.list（自建 Pages 源）；distfeeds.list 由上游 feeds.mk 按
       # CONFIG_PER_FEED_REPO + FEED_* 生成，保留 ImmortalWrt 官方用户态源，两者并存。
+      # 自建源按「架构 / 机型」分目录，每机型独立签名 packages.adb，不做跨机型合并，
+      # 彻底避免不同机型同名同版本包内容不一致导致的覆盖/验签问题。
       - name: 写入在线软件源配置
         if: ${{ !inputs.check_only }}
         env:
@@ -331,9 +333,10 @@ jobs:
           mkdir -p files/etc/apk/repositories.d
           pages_owner="${GITHUB_REPOSITORY%%/*}"
           pages_base="https://${pages_owner,,}.github.io/${GITHUB_REPOSITORY#*/}"
+          feed_url="${pages_base}/packages/aarch64_cortex-a53/${DEVICE}/packages.adb"
           if [ "${APK_REPO_ENABLED:-false}" = "true" ]; then
-            echo "${pages_base}/pkgs/packages.adb" > files/etc/apk/repositories.d/customfeeds.list
-            echo "[OK] 自建 Pages 源: ${pages_base}/pkgs/packages.adb"
+            echo "$feed_url" > files/etc/apk/repositories.d/customfeeds.list
+            echo "[OK] 自建 Pages 源（本机型独立目录）: $feed_url"
           else
             printf '%s\n' '# 在线软件源未启用（未配置 secrets.APK_SIGNING_KEY）' \
               > files/etc/apk/repositories.d/customfeeds.list
@@ -693,29 +696,42 @@ jobs:
           done
           cp .config "upload/config-${DEVICE}.txt"
 
-          # 在线软件源产物：本次编译出的 .apk + 可在发布环境运行的 host apk（含其 staging 依赖库）
+          # 在线软件源产物：沿用上游「按目录放 .apk + 同目录 packages.adb」的结构，
+          # 按机型隔离成 packages/<arch>/<device>/，编译阶段就地用固定私钥生成签名索引，
+          # 避免跨机型合并冲突，也无需在 Pages 发布环境运行 host apk。
           if [ "${APK_REPO_ENABLED:-false}" = "true" ] && [ "${SHOULD_PUBLISH:-false}" = "true" ]; then
+            arch="aarch64_cortex-a53"
             bundle="$BUILD_DIR/pkg-bundle"
-            rm -rf "$bundle"; mkdir -p "$bundle/pkgs" "$bundle/hostbin/lib"
+            feed_dir="$bundle/packages/$arch/$DEVICE"
+            rm -rf "$bundle"; mkdir -p "$feed_dir"
             apk_collected=0
             while IFS= read -r -d '' f; do
               b=$(basename "$f")
-              if [ ! -e "$bundle/pkgs/$b" ]; then
-                cp -L "$f" "$bundle/pkgs/$b"
+              case "$b" in kmod-*.apk) continue ;; esac
+              if [ ! -e "$feed_dir/$b" ]; then
+                cp -L "$f" "$feed_dir/$b"
                 apk_collected=$((apk_collected + 1))
               fi
-            done < <(find bin/packages bin/targets/zte/zx279133 -type f -name '*.apk' -print0 2>/dev/null)
+            done < <(find bin/targets/zte/zx279133/packages bin/packages -type f -name '*.apk' -print0 2>/dev/null)
             if [ "$apk_collected" -eq 0 ]; then
-              echo "::warning::未找到本次编译出的 .apk，在线软件源将缺少本机型包"
+              echo "::warning::未找到本次编译出的用户态 .apk，在线软件源将缺少本机型包"
             else
-              cp -L staging_dir/host/bin/apk "$bundle/hostbin/apk"
-              (ldd staging_dir/host/bin/apk 2>/dev/null || true) | awk '/=> \//{print $3}' | while read -r lib; do
-                case "$lib" in
-                  "$BUILD_DIR/repo"/*) cp -L "$lib" "$bundle/hostbin/lib/" || true ;;
-                esac
-              done
+              apk_bin="$BUILD_DIR/repo/staging_dir/host/bin/apk"
+              chmod +x "$apk_bin"
+              # 与上游 package/Makefile 的 package/index 一致：--root/--keys-dir 指向源码根目录，
+              # --sign 使用从 Secret APK_SIGNING_KEY 写入的 private-key.pem（与固件内置公钥配套）
+              ( cd "$feed_dir" && "$apk_bin" mkndx \
+                  --root "$BUILD_DIR/repo" \
+                  --keys-dir "$BUILD_DIR/repo" \
+                  --allow-untrusted \
+                  --sign "$BUILD_DIR/repo/private-key.pem" \
+                  --output packages.adb *.apk ) \
+                || { echo "::error::生成 $DEVICE 签名 packages.adb 失败"; exit 1; }
+              "$apk_bin" adbdump --format json "$feed_dir/packages.adb" >/dev/null \
+                || { echo "::error::$DEVICE 的 packages.adb 校验失败"; exit 1; }
+              cp -L public-key.pem "$bundle/public-key.pem"
               tar -cf "$BUILD_DIR/pkg-bundle.tar" -C "$bundle" .
-              echo "[i] 软件包集合: ${apk_collected} 个 apk，tar $(du -h "$BUILD_DIR/pkg-bundle.tar" | cut -f1)"
+              echo "[OK] $DEVICE 软件源: ${apk_collected} 个用户态 apk + 签名 packages.adb，tar $(du -h "$BUILD_DIR/pkg-bundle.tar" | cut -f1)"
             fi
           fi
 
@@ -828,8 +844,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # 供 deploy-pages 合并生成自建源：.apk + 本次编译的 host apk（含 staging 依赖库）
-      - name: 上传软件包集合（供在线软件源合并）
+      # 供 deploy-pages 按目录汇总：本机型独立 feed 目录（含签名 packages.adb）与公钥
+      - name: 上传软件包集合（供在线软件源发布）
         if: ${{ (inputs.release || github.event_name == 'schedule') && !inputs.check_only && steps.apksign.outputs.enabled == 'true' }}
         uses: actions/upload-artifact@v4
         with:
@@ -853,11 +869,12 @@ jobs:
           fail_on_unmatched_files: true
           body_path: /mnt/wrt/repo/upload/release-notes.md
 
-  # 合并本次所有成功机型的编译包，生成签名 packages.adb 并部署到 GitHub Pages
-  #   https://<owner>.github.io/<repo>/pkgs/packages.adb   签名 apk 索引
-  #   https://<owner>.github.io/<repo>/pkgs/*.apk          安装包
-  #   https://<owner>.github.io/<repo>/customfeeds.list    一行索引地址
-  # 与官方 distfeeds.list 并存，不覆盖官方源
+  # 按目录汇总本次所有成功机型的独立 feed（编译阶段已签名），部署 GitHub Pages
+  #   https://<owner>.github.io/<repo>/packages/aarch64_cortex-a53/<device>/packages.adb
+  #   https://<owner>.github.io/<repo>/packages/aarch64_cortex-a53/<device>/*.apk
+  #   https://<owner>.github.io/<repo>/customfeeds.list    各机型索引地址清单
+  #   https://<owner>.github.io/<repo>/public-key.pem      签名公钥
+  # 与官方 distfeeds.list 并存，不覆盖官方源；不做跨机型合并，无同名包冲突
   deploy-pages:
     name: 发布在线软件源与 Pages 门户
     needs: [prepare, build]
@@ -896,15 +913,6 @@ jobs:
             echo "::warning title=在线软件源未发布::未配置 secrets.APK_SIGNING_KEY"
             exit 0
           fi
-          umask 077
-          mkdir -p sign
-          printf '%s\n' "$APK_SIGNING_KEY" | tr -d '\r' > sign/private-key.pem
-          if ! openssl ec -in sign/private-key.pem -check -noout >/dev/null 2>&1; then
-            echo "::error::APK_SIGNING_KEY 不是有效的 EC 私钥（需 prime256v1/P-256 PEM）"
-            exit 1
-          fi
-          openssl ec -in sign/private-key.pem -pubout -out sign/public-key.pem 2>/dev/null
-          chmod 644 sign/public-key.pem
           echo "enabled=true" >> "$GITHUB_OUTPUT"
 
       - name: 下载各机型的软件包集合
@@ -918,7 +926,7 @@ jobs:
           run-id: ${{ inputs.publish_run_id || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 合并软件包并重建签名索引
+      - name: 按目录汇总各机型软件源并生成门户
         if: ${{ steps.key.outputs.enabled == 'true' }}
         id: merge
         run: |
@@ -930,76 +938,58 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          work="$PWD"
-          rm -rf extract site; mkdir -p extract site/pkgs
+          base_url="${{ steps.pages.outputs.base_url }}"
+          rm -rf site; mkdir -p site
+          # 各机型 bundle 内路径已带 packages/<arch>/<device>/，直接解包即可，无合并与冲突
           for t in "${tars[@]}"; do
-            name=$(basename "$(dirname "$t")")
-            d="extract/$name"; mkdir -p "$d"
-            tar -xf "$t" -C "$d"
-            n=$(find "$d/pkgs" -maxdepth 1 -name '*.apk' 2>/dev/null | wc -l)
-            echo "[i] $name -> $n 个 apk"
+            tar -xf "$t" -C site
           done
 
-          # 同一 target 的包在不同机型间基本一致：同名同内容去重，不一致时保留先到的并告警
-          conflicts=0
-          for f in extract/*/pkgs/*.apk; do
-            [ -f "$f" ] || continue
-            b=$(basename "$f")
-            if [ -e "site/pkgs/$b" ]; then
-              if ! cmp -s "$f" "site/pkgs/$b"; then
-                conflicts=$((conflicts + 1))
-                echo "::warning::同名包内容不一致，保留先到版本：$b（来自 ${f#extract/}）"
-              fi
-            else
-              cp "$f" "site/pkgs/$b"
-            fi
+          : > site/customfeeds.list
+          rows=""
+          count=0
+          feeds=0
+          for adb in site/packages/aarch64_cortex-a53/*/packages.adb; do
+            [ -f "$adb" ] || continue
+            rel="${adb#site/}"
+            dev="$(basename "$(dirname "$adb")")"
+            url="${base_url}/${rel}"
+            n=$(find "$(dirname "$adb")" -maxdepth 1 -name '*.apk' | wc -l)
+            sz=$(du -sh "$(dirname "$adb")" | cut -f1)
+            {
+              echo "# $dev ($n 个用户态 apk)"
+              echo "$url"
+            } >> site/customfeeds.list
+            rows="${rows}<tr><td><code>${dev}</code></td><td><a href=\"${rel}\">${url}</a></td><td>${n}</td><td>${sz}</td></tr>"
+            echo "[i] $dev -> $n 个用户态 apk + 签名 packages.adb ($sz)"
+            count=$((count + n))
+            feeds=$((feeds + 1))
           done
-          count=$(find site/pkgs -maxdepth 1 -name '*.apk' | wc -l)
-          echo "[i] 合并后共 $count 个 apk（冲突 $conflicts 个）"
-          if [ "$count" -eq 0 ]; then
-            echo "::warning title=在线软件源未发布::合并后没有软件包"
+          if [ "$feeds" -eq 0 ] || [ "$count" -eq 0 ]; then
+            echo "::warning title=在线软件源未发布::汇总后没有可用的签名软件源"
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          total_mb=$(du -sm site/pkgs | cut -f1)
+          total_mb=$(du -sm site | cut -f1)
           if [ "$total_mb" -gt 900 ]; then
             echo "::warning::软件源体积 ${total_mb} MiB，已接近 GitHub Pages 1 GiB 站点上限，发布可能失败"
           fi
 
-          # 复用构建产物里带上的 host apk（含它依赖的 staging 库）生成签名索引
-          apk_bin=""
-          for cand in extract/*/hostbin/apk; do
-            [ -f "$cand" ] || continue
-            cand="$(realpath "$cand")"
-            chmod +x "$cand" || true
-            libs="$(dirname "$cand")/lib"
-            if LD_LIBRARY_PATH="$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$cand" --version >/dev/null 2>&1; then
-              apk_bin="$cand"; break
-            fi
-          done
-          if [ -z "$apk_bin" ]; then
-            echo "::error::未能找到可在发布环境运行的 host apk"
-            exit 1
-          fi
-          libs="$(dirname "$apk_bin")/lib"
-          ( cd site/pkgs && LD_LIBRARY_PATH="$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$apk_bin" mkndx \
-              --root "$work/sign" --keys-dir "$work/sign" --allow-untrusted \
-              --sign "$work/sign/private-key.pem" --output packages.adb \
-              *.apk ) || { echo "::error::apk mkndx 生成签名索引失败"; exit 1; }
-          ls -lh site/pkgs/packages.adb
-
-          # 门户：一行 customfeeds.list + 简易 index.html（与官方 distfeeds.list 并存）
-          base_url="${{ steps.pages.outputs.base_url }}"
-          echo "${base_url}/pkgs/packages.adb" > site/customfeeds.list
           {
             echo '<!doctype html><meta charset="utf-8"><title>ZWRT APK 软件源</title>'
             echo '<h1>ZWRT 自建 APK 软件源</h1>'
-            echo "<p>索引地址：<code>${base_url}/pkgs/packages.adb</code>（固件 <code>/etc/apk/repositories.d/customfeeds.list</code> 已默认指向这里，与官方源并存）</p>"
-            echo "<p>共 ${count} 个软件包，站点大小约 ${total_mb} MiB。</p>"
-            echo "<pre>wget -qO /etc/apk/repositories.d/customfeeds.list ${base_url}/customfeeds.list"
-            echo 'apk update</pre>'
+            echo "<p>按机型分目录，每机型独立签名 <code>packages.adb</code>；固件 <code>/etc/apk/repositories.d/customfeeds.list</code> 已指向对应机型的索引，与官方 <code>distfeeds.list</code> 并存（仅用户态包，不含 kmods）。</p>"
+            echo "<p>共 ${feeds} 个机型源、${count} 个用户态软件包，站点大小约 ${total_mb} MiB。</p>"
+            echo '<table border="1" cellpadding="6" cellspacing="0"><thead><tr><th>机型</th><th>索引地址</th><th>包数</th><th>大小</th></tr></thead><tbody>'
+            echo "$rows"
+            echo '</tbody></table>'
+            echo '<pre># 设备端更新（固件已内置对应源与公钥）'
+            echo 'apk update'
+            echo '# 手动查看/重置源列表：<a href="customfeeds.list">customfeeds.list</a> · <a href="public-key.pem">public-key.pem</a>'
+            echo '</pre>'
           } > site/index.html
           echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "feeds=$feeds" >> "$GITHUB_OUTPUT"
           echo "total_mb=$total_mb" >> "$GITHUB_OUTPUT"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
@@ -1019,13 +1009,15 @@ jobs:
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url || steps.pages.outputs.base_url }}
           PKG_COUNT: ${{ steps.merge.outputs.count }}
+          FEED_COUNT: ${{ steps.merge.outputs.feeds }}
           TOTAL_MB: ${{ steps.merge.outputs.total_mb }}
         run: |
           {
             echo "## 在线软件源"
-            echo "- 索引：$PAGE_URL/pkgs/packages.adb"
-            echo "- 软件包：$PKG_COUNT 个（约 $TOTAL_MB MiB）"
-            echo "- 官方 distfeeds.list 保留，自建源作为补充"
+            echo "- 门户：$PAGE_URL/ （各机型索引清单：$PAGE_URL/customfeeds.list）"
+            echo "- 目录结构：$PAGE_URL/packages/aarch64_cortex-a53/<机型>/packages.adb"
+            echo "- 机型源：$FEED_COUNT 个，用户态软件包共 $PKG_COUNT 个（约 $TOTAL_MB MiB）"
+            echo "- 每机型独立签名，无跨机型合并冲突；官方 distfeeds.list 保留，自建源作为补充"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # 编译结束后统一清理：每个机型保留最近几次（artifact / Release / dl 缓存）

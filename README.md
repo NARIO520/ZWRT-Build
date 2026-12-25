@@ -64,8 +64,8 @@ ZWRT-Build/
    ├─ 写入版本号（含编译时间戳）
    ├─ make download && make -j$(nproc)（启用 ccache，失败自动回落 make -j1 V=s）
    ├─ 按运行编号轮换一个机型任务保存 dl + ccache 共享缓存
-   ├─ 收集产物 → 上传 artifact → 上传软件包集合（.apk + host apk）→ 创建 Release
-   ├─ deploy-pages：合并各机型 .apk → 固定密钥签名 packages.adb → 部署 GitHub Pages
+   ├─ 收集产物 → 上传 artifact → 按机型目录打包用户态 .apk + 签名 packages.adb → 创建 Release
+   ├─ deploy-pages：按目录汇总各机型软件源 → 生成多机型源清单与门户 → 部署 GitHub Pages
    └─ 清理：每个机型只保留最近 3 次，共享缓存只保留最近 1 份
 ```
 
@@ -219,9 +219,9 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 固件同时启用官方在线源与本仓库自建源，两者并存：
 
 - 官方源：`/etc/apk/repositories.d/distfeeds.list`（`base` + `packages` / `luci` / `routing` / `telephony`，只有用户态包/插件，不含 kmods）
-- 自建源：`/etc/apk/repositories.d/customfeeds.list`，指向 `https://<owner>.github.io/<repo>/pkgs/packages.adb`（本仓库为 `https://nario520.github.io/ZWRT-Build/pkgs/packages.adb`，fork 后构建时自动改写）
+- 自建源：`/etc/apk/repositories.d/customfeeds.list`，构建时按机型指向 `https://<owner>.github.io/<repo>/packages/aarch64_cortex-a53/<机型>/packages.adb`（如本仓库的 `https://nario520.github.io/ZWRT-Build/packages/aarch64_cortex-a53/star_sg350h/packages.adb`，fork 后自动改写）
 
-每次构建（定时或勾选 `release`）结束后，`deploy-pages` 任务把本次所有成功机型编译出的 `.apk` 按内容去重合并，用与固件相同的固定私钥 `APK_SIGNING_KEY` 对 `packages.adb` 签名，连同 `customfeeds.list` 与简易门户页一起部署到 GitHub Pages。固件内置对应的 `/etc/apk/keys/public-key.pem`，可直接校验这里的包；内容是本次编译出来的用户态包与 ZWRT 专用插件（zmesh、zte-oc、zte-audit、zwrt-update、各主题等），不含内核模块。
+沿用上游 OpenWrt「按目录放 `.apk` + 同目录 `packages.adb`」的 feed 结构，并按机型分目录隔离：编译阶段把本次编译出的用户态包放入 `packages/aarch64_cortex-a53/<机型>/`，用固定私钥 `APK_SIGNING_KEY` 就地生成签名索引 `packages.adb`；`deploy-pages` 只需按目录汇总并部署到 GitHub Pages，**不做跨机型合并**，彻底避免不同机型同名同版本包内容不一致导致的覆盖与验签问题。固件内置对应的 `/etc/apk/keys/public-key.pem`，可直接校验这里的包；内容是本次编译出来的用户态包与 ZWRT 专用插件（zmesh、zte-oc、zte-audit、zwrt-update、各主题等），不含内核模块。Pages 门户列出各机型索引、包数与大小，并提供 `customfeeds.list`（各机型地址清单）和 `public-key.pem` 下载。
 
 **启用前提**：
 
@@ -230,7 +230,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 未配置密钥时编译和固件发布照常进行，但会告警、固件内自建源留空注释并跳过 Pages 部署；官方源不受影响。
 
-**补发/重发**：手动触发时填 `publish_run_id`（历史 run 的 ID），可跳过编译，直接复用该次 `ZWRT-PKGS-*` 产物重建索引并部署 Pages。
+**补发/重发**：手动触发时填 `publish_run_id`（历史 run 的 ID），可跳过编译，直接复用该次 `ZWRT-PKGS-*` 产物重新部署 Pages。
 
 设备上使用：
 

@@ -1,4 +1,4 @@
-# ZWRT 自建 APK 软件源（与 distfeeds.list 官方源并存，优先级相同）
-# 由 build-firmware.yml 的 deploy-pages 任务发布，签名密钥为仓库 Secret APK_SIGNING_KEY
-# 固件内置对应 /etc/apk/keys/public-key.pem，可直接校验这里的包
-https://nario520.github.io/ZWRT-Build/pkgs/packages.adb
+# ZWRT 自建 APK 软件源（与 distfeeds.list 官方源并存，仅用户态包，不含 kmods）
+# 编译时由 build-firmware.yml 按本机型改写为 packages/aarch64_cortex-a53/<device>/packages.adb
+# 签名密钥为仓库 Secret APK_SIGNING_KEY，固件内置对应 /etc/apk/keys/public-key.pem
+https://nario520.github.io/ZWRT-Build/packages/aarch64_cortex-a53/star_sg350h/packages.adb
