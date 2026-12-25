@@ -1,0 +1,391 @@
+'use strict';
+import { cursor } from 'uci';
+import { access, open, popen, readfile, stat } from 'fs';
+
+const CONFIG = 'client_limits';
+const SQM_CONFIG = 'sqm-npu';
+const SQM_CTL = '/usr/sbin/sqm-npu-ctl';
+const MAX_KBPS = 10000000;
+const MAX_RATE = MAX_KBPS * 125;
+const MIN_RATE = 5506;
+const LIMITS = '/proc/net/nf_conntrack_client_limits';
+const IP_COUNTS = '/proc/net/nf_conntrack_ip_count';
+const ZTE_CLIENT_LIMITS = '/usr/sbin/zte-client-limits';
+const ZTE_CORE = '/usr/sbin/zte-core';
+const NPU_CTL_DEV = '/dev/zx279133-ctl';
+
+
+function valid_number(value, maximum) {
+ return type(value) == 'int' && value >= 0 && value <= maximum;
+}
+
+function bytes_to_kbps(value) {
+ const n = +value || 0;
+ if (n <= 0) return 0;
+ let k = int((n + 62) / 125);
+ if (n >= MIN_RATE && k < 45) k = 45;
+ return k;
+}
+
+function valid_mac(mac) {
+ return type(mac) == 'string' && match(mac, /^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/) &&
+  !(int(substr(mac, 0, 2), 16) & 1) && mac != '00:00:00:00:00:00';
+}
+
+function fields(line) {
+ let row = {};
+ for (let token in split(line, ' ')) {
+  const at = index(token, '=');
+  if (at > 0) row[substr(token, 0, at)] = substr(token, at + 1);
+ }
+ return row;
+}
+
+function limits_status() {
+ const text = readfile(LIMITS);
+ let result = {ready:false, clients:{}};
+ if (!text) return result;
+ const lines = split(trim(text), '\n');
+ const header = fields(lines[0]);
+ if (header.version != '1' || header.quota != 'conntrack-total') return result;
+ result.ready = true;
+ for (let line in slice(lines, 1)) {
+  const row = fields(line), mac = uc(row.client_mac || '');
+  if (valid_mac(mac)) result.clients[mac] = row;
+ }
+ return result;
+}
+
+/* Migration only, invoked on setting/restore, never on page polling. */
+function remove_old_nft_limits() {
+ const fd = popen('/usr/sbin/nft -f -', 'w');
+ if (!fd) return false;
+ const script = 'destroy table inet sr1010_client_limits\n';
+ const written = fd.write(script), status = fd.close();
+ return written == length(script) && status == 0;
+}
+
+/* Resolve addresses only on configuration and lease changes. The page
+ * refresh reads the already maintained counters from the proc interface.
+ */
+function quota_addresses() {
+ const fd = popen('/usr/libexec/ip-full -j neigh show', 'r');
+ if (!fd) return null;
+ const text = fd.read('all'), status = fd.close();
+ if (status != 0 || !text) return null;
+ let neighbors;
+ try { neighbors = json(text); }
+ catch (e) { return null; }
+ if (type(neighbors) != 'array') return null;
+
+ let owners = {};
+ for (let row in neighbors) {
+  const mac = uc(row.lladdr || ''), ip = lc(row.dst || '');
+  if (!valid_mac(mac) || !match(ip, /^([0-9]+\.){3}[0-9]+$|^[0-9a-f:]+:[0-9a-f:]*$/) ||
+      match(ip, /^(fe[89ab]|ff)/) || ip == '::' ||
+      index(row.state || [], 'FAILED') >= 0 || index(row.state || [], 'INCOMPLETE') >= 0)
+   continue;
+  if (!(ip in owners)) owners[ip] = mac;
+  else if (owners[ip] != mac) owners[ip] = null;
+ }
+ for (let line in split(readfile('/tmp/dhcp.leases') || '', '\n')) {
+  const lease = split(trim(line), /\s+/);
+  const mac = uc(lease[1] || ''), ip = lease[2];
+  if (ip && !(ip in owners) && valid_mac(mac) && match(ip, /^([0-9]+\.){3}[0-9]+$/) &&
+      (+lease[0] == 0 || +lease[0] > time()))
+   owners[ip] = mac;
+ }
+ return owners;
+}
+
+function has_quotas(policies) {
+ for (let _, p in policies)
+  if (p.connections) return true;
+ return false;
+}
+
+function limits_apply(policies) {
+ if (!limits_status().ready) return !has_quotas(policies);
+ const owners = has_quotas(policies) ? quota_addresses() : {};
+ if (owners == null) return false;
+ let command = 'replace\n', expected = {};
+ for (let ip in sort(keys(owners))) {
+  const mac = owners[ip], limit = mac ? policies[mac]?.connections : 0;
+  if (!limit) continue;
+  command += `${mac} ${limit} ${ip}\n`;
+  expected[mac] = limit;
+ }
+ const fd = open(LIMITS, 'r+');
+ if (!fd) return false;
+ const written = fd.write(command);
+ const flushed = written == length(command) && !!fd.flush();
+ fd.close();
+ if (!flushed) return false;
+ const state = limits_status();
+ if (!state.ready || length(state.clients) != length(expected)) return false;
+ for (let mac, value in expected)
+  if (+state.clients[mac]?.limit != value) return false;
+ return true;
+}
+
+function ctl_cmd_prefix() {
+ if (access(ZTE_CLIENT_LIMITS, 'x')) return ZTE_CLIENT_LIMITS;
+ if (access(ZTE_CORE, 'x')) return `${ZTE_CORE} client-limits`;
+ return null;
+}
+
+function ctl_available() {
+ return !!(ctl_cmd_prefix() && stat(NPU_CTL_DEV));
+}
+
+function ctl_runtime() {
+ const pfx = ctl_cmd_prefix();
+ if (!pfx || !stat(NPU_CTL_DEV)) return null;
+ const fd = popen(`${pfx} list 2>/dev/null`, 'r');
+ if (!fd) return null;
+ const text = fd.read('all');
+ const status = fd.close();
+ if (status != 0 || !text) return null;
+ let data;
+ try { data = json(text); }
+ catch (e) { return null; }
+ if (type(data) != 'object' || data.ready !== true || type(data.clients) != 'array')
+  return null;
+ let clients = {};
+ for (let entry in data.clients) {
+  const mac = uc(entry?.mac || '');
+  if (!valid_mac(mac)) continue;
+  clients[mac] = {
+   mac: mac,
+   upload: +entry.upload_bps || 0,
+   download: +entry.download_bps || 0,
+   burst_bytes: +entry.burst_bytes || 0,
+   slot: +entry.slot || 0,
+   programmed: entry.programmed ? '1' : '0',
+   error: +entry.error || 0
+  };
+ }
+ return {ready:true, clients:clients, backend:'ioctl', error:null};
+}
+
+function runtime() {
+ const ctl = ctl_runtime();
+ if (ctl) return ctl;
+ return {ready:false, clients:{}, backend:null, error:'NPU 客户端限速接口不可用'};
+}
+
+function sqm_rate_set(mac, up_kbps, down_kbps) {
+ if (!access(SQM_CTL, 'x') || !stat(NPU_CTL_DEV)) return false;
+ const fd = popen(`${SQM_CTL} host-limit set ${mac} ${up_kbps} ${down_kbps} 2>/dev/null`, 'r');
+ if (!fd) return false;
+ fd.read('all');
+ return fd.close() == 0;
+}
+
+function stored() {
+ let policies = {};
+ const c = cursor();
+ c.foreach(SQM_CONFIG, 'host_limit', function(section) {
+  const mac = uc(section.mac || '');
+  const up_k = +section.up_kbps || 0, down_k = +section.down_kbps || 0;
+  if (!valid_mac(mac) || !valid_number(up_k, MAX_KBPS) || !valid_number(down_k, MAX_KBPS))
+   return;
+  const up = up_k * 125, down = down_k * 125;
+  if (!up && !down) return;
+  policies[mac] = {mac:mac, upload_bytes_per_sec:up, download_bytes_per_sec:down, connections:0};
+ });
+ c.foreach(CONFIG, 'client', function(section) {
+  const mac = uc(section.mac || '');
+  const count = +section.connections || 0;
+  if (!valid_mac(mac) || !valid_number(count, 65535) || !count) return;
+  if (policies[mac]) policies[mac].connections = count;
+  else policies[mac] = {mac:mac, upload_bytes_per_sec:0, download_bytes_per_sec:0, connections:count};
+ });
+ return policies;
+}
+
+function settings() {
+ return {limits:stored()};
+}
+
+/* Batched proc requests; keep each write strictly below musl's 1024-byte
+ * stdio BUFSIZ (avoiding empty-iov[0] writev splits) and well inside a
+ * single 4096-byte reply page. The kernel looks up only requested IPs in
+ * its lifecycle counter hash without dumping conntrack.
+ */
+function query_ip_counts_chunk(chunk, unique, result) {
+ const fd = open(IP_COUNTS, 'r+');
+ if (!fd) return false;
+ const command = join('\n', chunk) + '\n';
+ const ok = fd.write(command) == length(command) && !!fd.flush();
+ const response = ok ? fd.read('all') : null;
+ fd.close();
+ if (!ok) return false;
+ const lines = split(trim(response || ''), '\n');
+ const header = fields(lines[0]);
+ if (header.version != '1' || header.source != 'conntrack-ip')
+  return false;
+ for (let line in slice(lines, 1)) {
+  const row = fields(line);
+  if (row.ip in unique && match(row.count || '', /^[0-9]+$/))
+   result[row.ip] = +row.count;
+ }
+ return true;
+}
+
+function counts(request) {
+ const addresses = request.args.addresses;
+ let unique = {}, list = [];
+ if (type(addresses) != 'array' || length(addresses) > 80)
+  return {ready:false, addresses:{}};
+ for (let ip in addresses) {
+  if (type(ip) != 'string' || length(ip) > 45 ||
+      !match(ip, /^([0-9]+\.){3}[0-9]+$|^[0-9a-fA-F:]+$/))
+   return {ready:false, addresses:{}};
+  if (!(ip in unique)) { unique[ip] = true; push(list, ip); }
+ }
+ let result = {};
+ if (!length(list))
+  return {ready:query_ip_counts_chunk([], unique, result), addresses:result};
+ let chunk = [], chunk_bytes = 0;
+ for (let ip in list) {
+  const need = length(ip) + 1;
+  if (length(chunk) && (length(chunk) >= 40 || chunk_bytes + need > 960)) {
+   if (!query_ip_counts_chunk(chunk, unique, result))
+    return {ready:false, addresses:{}};
+   chunk = [];
+   chunk_bytes = 0;
+  }
+  push(chunk, ip);
+  chunk_bytes += need;
+ }
+ if (length(chunk) && !query_ip_counts_chunk(chunk, unique, result))
+  return {ready:false, addresses:{}};
+ return {ready:length(result) == length(list), addresses:result};
+}
+
+function list_limits() {
+ const saved = stored();
+ const quotas = has_quotas(saved) ? limits_status() : null;
+ let state = null, policies = {};
+ for (let mac, policy in saved) {
+  const speed = policy.upload_bytes_per_sec || policy.download_bytes_per_sec;
+  if (speed && !state) state = runtime();
+  const live = state?.clients[mac];
+  const quota = quotas?.clients[mac];
+  const rate_applied = !!(!speed || (live && live.programmed == '1' && +live.error == 0 &&
+   +live.upload == policy.upload_bytes_per_sec && +live.download == policy.download_bytes_per_sec));
+  const quota_applied = !policy.connections || !!(quotas?.ready && +quota?.limit == policy.connections);
+  const applied = rate_applied && quota_applied;
+  policies[mac] = {
+   ...policy, npu_programmed:rate_applied, connections_programmed:quota_applied,
+   total_connections:quota ? +quota.total : null,
+   applied:applied, state:applied ? 'programmed' : 'pending',
+   effect_verified:false,
+   backend_error:live ? ((+live.error == -2 || +live.error == -11) ? 0 : +live.error) : null
+  };
+ }
+ return {limits:policies, backend_ready:!!state?.ready,
+  connection_limit_backend:'conntrack-total', experimental:true,
+  accounting:'wire', connections_scope:'per-client-known-ipv4-ipv6'};
+}
+
+function set_limit(request) {
+ const args = request.args;
+ const mac = uc(args.mac || '');
+ if (!valid_mac(mac) || !valid_number(args.upload_bytes_per_sec, MAX_RATE) ||
+     !valid_number(args.download_bytes_per_sec, MAX_RATE) || !valid_number(args.connections, 65535))
+  return {ok:false, error:'MAC、速度或连接数无效'};
+ for (let speed in [args.upload_bytes_per_sec, args.download_bytes_per_sec])
+  if (speed && speed < MIN_RATE) return {ok:false, error:'NPU 最小非零速度约 5.6 KB/s（45 kbps），0 表示不限'};
+ const up_kbps = bytes_to_kbps(args.upload_bytes_per_sec);
+ const down_kbps = bytes_to_kbps(args.download_bytes_per_sec);
+ if ((args.upload_bytes_per_sec && !up_kbps) || (args.download_bytes_per_sec && !down_kbps))
+  return {ok:false, error:'限速数值过小，无法按 kbps 下发'};
+ const previous = stored();
+ let policies = {};
+ for (let key, value in previous) policies[key] = value;
+ const p = {mac:mac, upload_bytes_per_sec:up_kbps * 125,
+  download_bytes_per_sec:down_kbps * 125, connections:args.connections};
+ const limited = p.upload_bytes_per_sec || p.download_bytes_per_sec || p.connections;
+ if (limited) policies[mac] = p; else delete policies[mac];
+ if (length(policies) > 32) return {ok:false, error:'最多支持 32 台客户端限速'};
+ const old = previous[mac] || {upload_bytes_per_sec:0, download_bytes_per_sec:0, connections:0};
+ const old_up_kbps = bytes_to_kbps(old.upload_bytes_per_sec);
+ const old_dn_kbps = bytes_to_kbps(old.download_bytes_per_sec);
+ const rate_changed = old_up_kbps != up_kbps || old_dn_kbps != down_kbps;
+ const needs_rate = !!(old_up_kbps || old_dn_kbps || up_kbps || down_kbps);
+ const old_connections = old.connections || 0;
+ const needs_quota = !!(old_connections || p.connections);
+ if (needs_rate && rate_changed && (!access(SQM_CTL, 'x') || !stat(NPU_CTL_DEV)))
+  return {ok:false, error:'SQM 限速接口不可用'};
+ if (needs_quota && !limits_apply(policies)) {
+  const restored = limits_apply(previous);
+  return {ok:false, error:'总连接数限额下发失败，请检查配套内核和客户端地址', rollback_ok:restored};
+ }
+ if (rate_changed && !sqm_rate_set(mac, up_kbps, down_kbps)) {
+  const quota_restored = !needs_quota || limits_apply(previous);
+  return {ok:false, error:'SQM 限速下发失败，配置未保存', rollback_ok:quota_restored};
+ }
+ if (!stat('/etc/config/' + CONFIG)) {
+  const f = open('/etc/config/' + CONFIG, 'w');
+  if (f) f.close();
+ }
+ const c = cursor();
+ const section = 'client_' + join('', split(lc(mac), ':'));
+ if (p.connections) {
+  if (!c.get(CONFIG, section)) c.set(CONFIG, section, 'client');
+  c.set(CONFIG, section, 'mac', mac);
+  c.set(CONFIG, section, 'upload', '0');
+  c.set(CONFIG, section, 'download', '0');
+  c.set(CONFIG, section, 'connections', '' + p.connections);
+ } else if (c.get(CONFIG, section)) c.delete(CONFIG, section);
+ if (!c.save(CONFIG) || !c.commit(CONFIG)) {
+  c.revert(CONFIG);
+  if (rate_changed) sqm_rate_set(mac, old_up_kbps, old_dn_kbps);
+  const quota_restored = !needs_quota || limits_apply(previous);
+  return {ok:false, error:'无法保存配置，已尝试恢复原策略', rollback_ok:quota_restored};
+ }
+ const result = list_limits();
+ return {ok:true, policy:result.limits[mac] || {mac:mac, upload_bytes_per_sec:0,
+  download_bytes_per_sec:0, connections:0, state:'unlimited', applied:true},
+  backend_ready:result.backend_ready, connection_limit_backend:result.connection_limit_backend};
+}
+
+function restore(request) {
+ const only_pending = !!request?.args?.only_pending;
+ const policies = stored();
+ const quota_ready = !has_quotas(policies) || limits_apply(policies);
+ let errors = [];
+ if (!quota_ready) push(errors, 'conntrack-client-limits');
+ if (!only_pending && length(policies) && !remove_old_nft_limits()) push(errors, 'legacy-rule-cleanup');
+ return {ok:!length(errors), connection_limit_ready:quota_ready, errors:errors};
+}
+
+function rebind() {
+ const policies = stored();
+ return {ok:!has_quotas(policies) || limits_apply(policies)};
+}
+
+function arp_table() {
+ const fd = open('/proc/net/arp', 'r');
+ if (!fd) return {data:''};
+ let lines = [];
+ for (let line = fd.read('line'); length(line); line = fd.read('line')) {
+  const row = trim(line), cols = split(row, /\s+/);
+  if (length(cols) == 6 && match(cols[2], /^0x[0-9a-fA-F]+$/) && (int(cols[2], 16) & 2))
+   push(lines, row);
+ }
+ fd.close();
+ return {data:join('\n', lines)};
+}
+
+return {'luci.client-limits': {
+ settings:{args:{}, call:settings},
+ counts:{args:{addresses:[]}, call:counts},
+ arp:{args:{}, call:arp_table},
+ list:{args:{}, call:list_limits},
+ set:{args:{mac:'', upload_bytes_per_sec:0, download_bytes_per_sec:0, connections:0}, call:set_limit},
+ restore:{args:{only_pending:false}, call:restore},
+ rebind:{args:{}, call:rebind}
+}};
