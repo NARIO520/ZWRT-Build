@@ -64,7 +64,8 @@ ZWRT-Build/
    ├─ 写入版本号（含编译时间戳）
    ├─ make download && make -j$(nproc)（启用 ccache，失败自动回落 make -j1 V=s）
    ├─ 按运行编号轮换一个机型任务保存 dl + ccache 共享缓存
-   ├─ 收集产物 → 上传 artifact → 创建 Release
+   ├─ 收集产物 → 上传 artifact → 上传软件包集合（.apk + host apk）→ 创建 Release
+   ├─ deploy-pages：合并各机型 .apk → 固定密钥签名 packages.adb → 部署 GitHub Pages
    └─ 清理：每个机型只保留最近 3 次，共享缓存只保留最近 1 份
 ```
 
@@ -133,8 +134,9 @@ Actions → 左侧 `Build Firmware` → `Run workflow`，按需勾选：
 | 参数 | 默认 | 说明 |
 |---|:---:|---|
 | `dev_*` | 前四台 | 要编哪些机型，可多选，并行上限 4 |
-| `release` | ✅ | 编完创建 Release；定时触发总是创建 |
+| `release` | ✅ | 编完创建 Release 并更新在线软件源；定时触发总是创建 |
 | `check_only` | ⬜ | 只验证配置不编译，约 2~5 分钟，用来验证包名 |
+| `publish_run_id` | 留空 | 仅重新发布在线软件源：填历史 run 的 ID，复用该次 `ZWRT-PKGS-*` 产物重建 Pages，跳过编译 |
 | `upstream_ref` | 留空 | 上游的 ref，可填分支 / 标签 / commit；留空时用 `vars.UPSTREAM_REF` 或 `next` |
 
 只想验证配置时勾 `check_only` 即可，编译、上传 artifact 和 Release 都会自动跳过（不需要再手动关 `release`）。
@@ -208,6 +210,36 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 - Actions artifact：30 天
 - Release：每个机型自动保留最近 3 次
 - Actions 缓存：所有机型共享一份 `dl + ccache` 缓存，只保留最近 1 份；旧版按机型拆分的 `dl-*` / `ccache-*` 缓存会被自动清理
+- 自建源中间产物 `ZWRT-PKGS-<机型>-*` artifact：保留 3 天、每机型最多 1 份；发布后的 GitHub Pages 站点每次整站原子替换，不进仓库 git 历史
+
+---
+
+## 自建 APK 软件源
+
+固件同时启用官方在线源与本仓库自建源，两者并存：
+
+- 官方源：`/etc/apk/repositories.d/distfeeds.list`（`base` + `packages` / `luci` / `routing` / `telephony`，只有用户态包/插件，不含 kmods）
+- 自建源：`/etc/apk/repositories.d/customfeeds.list`，指向 `https://<owner>.github.io/<repo>/pkgs/packages.adb`（本仓库为 `https://nario520.github.io/ZWRT-Build/pkgs/packages.adb`，fork 后构建时自动改写）
+
+每次构建（定时或勾选 `release`）结束后，`deploy-pages` 任务把本次所有成功机型编译出的 `.apk` 按内容去重合并，用与固件相同的固定私钥 `APK_SIGNING_KEY` 对 `packages.adb` 签名，连同 `customfeeds.list` 与简易门户页一起部署到 GitHub Pages。固件内置对应的 `/etc/apk/keys/public-key.pem`，可直接校验这里的包；内容是本次编译出来的用户态包与 ZWRT 专用插件（zmesh、zte-oc、zte-audit、zwrt-update、各主题等），不含内核模块。
+
+**启用前提**：
+
+1. Settings → Pages → Build and deployment → Source 选 **GitHub Actions**（不要选分支，也不要走 Jekyll）；仓库需公开，设备才能免认证访问
+2. Settings → Secrets and variables → Actions → New repository secret 添加 `APK_SIGNING_KEY`，内容为 EC（prime256v1）PEM 私钥（可用 `openssl ecparam -name prime256v1 -genkey -noout -out apk-signing-key.pem` 生成，私钥不要提交）
+
+未配置密钥时编译和固件发布照常进行，但会告警、固件内自建源留空注释并跳过 Pages 部署；官方源不受影响。
+
+**补发/重发**：手动触发时填 `publish_run_id`（历史 run 的 ID），可跳过编译，直接复用该次 `ZWRT-PKGS-*` 产物重建索引并部署 Pages。
+
+设备上使用：
+
+```sh
+apk update
+apk add luci-app-zmesh          # 或换成自建源里的任意包名
+```
+
+也可在 LuCI「系统 → 软件包管理器」里刷新列表后安装。更换 `APK_SIGNING_KEY` 后，旧固件里的公钥仍对应旧密钥，需要重刷一次新固件才能信任新源。
 
 ---
 
