@@ -29,6 +29,11 @@
 ```
 ZWRT-Build/
 ├── .github/workflows/build-firmware.yml   # 唯一的构建流程
+├── configs/devices.json                    # 机型元数据（门户固件列表与筛选使用）
+├── scripts/
+│   ├── build-pages-site.py                 # 生成 Pages 门户、releases.json、packages-tree.json
+│   ├── merge-apk-repo.py                   # 合并各机型 APK 并按 feed 签名 packages.adb
+│   └── gen-apk-repo-list.py                # 生成固件内 zwrt-builder.list
 ├── plugins.conf                            # 插件清单（会被拷进源码树）
 ├── packages.extra.conf                     # 上游没有、需要从 GitHub 拉源码的包
 ├── feeds.extra.conf                        # 可选：额外 feed
@@ -43,6 +48,8 @@ ZWRT-Build/
 | `packages.extra.conf` | `包名 仓库地址 包目录`，从外部仓库拉源码 | 外部插件不可用 |
 | `feeds.extra.conf` | 追加 `src-git` feed | 只用上游四个默认 feed |
 | `files/` | 直接覆盖到固件根目录（如 `files/etc/config/network`） | 使用上游默认配置 |
+| `configs/devices.json` | 门户展示的机型名称、分类、实机验证状态与备注 | 门户固件列表为空 |
+| `scripts/` | 合并签名 APK 源、生成固件内源列表与 Pages 门户 | deploy-pages 无法发布门户 |
 
 同一目录还可以放 `plugins-<机型>.conf`，只对指定机型生效，优先级高于 `plugins.conf`。
 
@@ -64,8 +71,8 @@ ZWRT-Build/
    ├─ 写入版本号（含编译时间戳）
    ├─ make download && make -j$(nproc)（启用 ccache，失败自动回落 make -j1 V=s）
    ├─ 按运行编号轮换一个机型任务保存 dl + ccache 共享缓存
-   ├─ 收集产物 → 上传 artifact → 按机型目录打包用户态 .apk + 签名 packages.adb → 创建 Release
-   ├─ deploy-pages：按目录汇总各机型软件源 → 生成多机型源清单与门户 → 部署 GitHub Pages
+   ├─ 收集产物 → 上传 artifact → 打包全部 .apk（含 kmod）→ 创建 Release
+   ├─ deploy-pages：合并各机型 APK → 按 feed 分目录签名 packages.adb → 生成门户（版本卡片/固件下载/Release 历史/包目录树）→ 部署 GitHub Pages
    └─ 清理：每个机型只保留最近 3 次，共享缓存只保留最近 1 份
 ```
 
@@ -219,9 +226,17 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 固件同时启用官方在线源与本仓库自建源，两者并存：
 
 - 官方源：`/etc/apk/repositories.d/distfeeds.list`（`base` + `packages` / `luci` / `routing` / `telephony`，只有用户态包/插件，不含 kmods）
-- 自建源：`/etc/apk/repositories.d/customfeeds.list`，构建时按机型指向 `https://<owner>.github.io/<repo>/packages/aarch64_cortex-a53/<机型>/packages.adb`（如本仓库的 `https://nario520.github.io/ZWRT-Build/packages/aarch64_cortex-a53/star_sg350h/packages.adb`，fork 后自动改写）
+- 自建源：`/etc/apk/repositories.d/zwrt-builder.list`，按 OpenWrt feed 分目录提供本次编译的全部产物（**含 kmod 内核模块**）：
+  `packages/aarch64_cortex-a53/{base,luci,packages,routing}/packages.adb` 与 `targets/zte/zx279133/packages/packages.adb`（未构建的 feed 不会写入固件列表）
 
-沿用上游 OpenWrt「按目录放 `.apk` + 同目录 `packages.adb`」的 feed 结构，并按机型分目录隔离：编译阶段把本次编译出的用户态包放入 `packages/aarch64_cortex-a53/<机型>/`，用固定私钥 `APK_SIGNING_KEY` 就地生成签名索引 `packages.adb`；`deploy-pages` 只需按目录汇总并部署到 GitHub Pages，**不做跨机型合并**，彻底避免不同机型同名同版本包内容不一致导致的覆盖与验签问题。固件内置对应的 `/etc/apk/keys/public-key.pem`，可直接校验这里的包；内容是本次编译出来的用户态包与 ZWRT 专用插件（zmesh、zte-oc、zte-audit、zwrt-update、各主题等），不含内核模块。Pages 门户列出各机型索引、包数与大小，并提供 `customfeeds.list`（各机型地址清单）和 `public-key.pem` 下载。
+沿用上游 OpenWrt「按目录放 `.apk` + 同目录 `packages.adb`」的 feed 结构。编译阶段每个机型把本次产出的 `.apk`（含 `kmod-*`）按 `bin/` 原目录结构打包上传 `ZWRT-PKGS-<机型>-<run>`；`deploy-pages` 下载所有机型的软件包集合后合并去重：同名同版本且内容一致的包只保留一份，内容不一致的包（如各机型专属 `base-files`）按优先机型 `star_sg350h` 保留并在 `merge-report.json` 记录；随后用固定私钥 `APK_SIGNING_KEY` 为每个 feed 目录重新生成签名索引 `packages.adb`。固件内置对应的 `/etc/apk/keys/public-key.pem`，可校验这里的包；固件内 `zwrt-builder.list` 按 `tmp/.packageinfo` 检测实际启用的 feed 自动生成，避免引用不存在的目录。
+
+Pages 门户（`https://<owner>.github.io/<repo>/`）采用与 nattsu39/ZWRT-builder 相同的界面结构：
+
+- **版本状态卡片**：当前编译上游 Commit、远程 `fxfall/ZWRT@next` 最新 Commit 对比、当前工作流 Commit
+- **最新固件下载**：按机型分组与筛选（已实机验证 / 无 Wi-Fi 光猫 / DSA 路由器 / mt76 / ath12k），支持搜索，并列出最近 12 次 Release 历史
+- **在线 APK 软件源**：feed 目录表、可搜索/折叠的包目录树、单包直链、`packages.adb` 与 `public-key.pem` 下载
+- 同时输出 `releases.json`、`packages-tree.json`、`zwrt-builder.list`，并为每个 feed 目录生成静态 `index.html` 防止直接访问 404
 
 **启用前提**：
 
@@ -230,7 +245,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 未配置密钥时编译和固件发布照常进行，但会告警、固件内自建源留空注释并跳过 Pages 部署；官方源不受影响。
 
-**补发/重发**：手动触发时填 `publish_run_id`（历史 run 的 ID），可跳过编译，直接复用该次 `ZWRT-PKGS-*` 产物重新部署 Pages。
+**补发/重发**：手动触发时填 `publish_run_id`（历史 run 的 ID），可跳过编译，直接复用该次 `ZWRT-PKGS-*` 产物重新部署 Pages（需为改造后新格式的 run）。
 
 设备上使用：
 
