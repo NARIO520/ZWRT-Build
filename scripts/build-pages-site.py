@@ -56,6 +56,26 @@ def extract_upstream_sha(body: str) -> str:
     return m.group(1) if m else ""
 
 
+def resolve_compiled_slugs(
+    profile: str,
+    devices: list[dict[str, Any]],
+    inventory: list[dict[str, Any]],
+) -> list[str]:
+    """返回门户要展示的「已编译机型」slug 列表（按 configs 登记顺序）。
+
+    优先解析 --profile（deploy-pages 传入 merge 输出的 device_source，
+    形如 star_sg350h+zte_g7615+...）；若为 merged/all 等占位值或没有有效
+    机型，则回退到已有 Release 的机型。回退结果为空时返回空列表，由调用方
+    决定是否兜底展示全部登记机型。
+    """
+    known = {d["slug"] for d in devices}
+    tokens = [t for t in re.split(r"[+,\s;]+", (profile or "").strip()) if t]
+    picked = {t for t in tokens if t in known}
+    if picked:
+        return [d["slug"] for d in devices if d["slug"] in picked]
+    return [r["slug"] for r in inventory if r.get("latest")]
+
+
 def collect_releases(
     devices: list[dict[str, Any]],
     releases: list[dict[str, Any]],
@@ -416,7 +436,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </header>
 
   <div class="notice">
-    <strong>刷机提示：</strong>本仓库固件均由 GitHub Actions 自动云编译产出（上游 <code>__UPSTREAM_REPO__@__UPSTREAM_BRANCH__</code>），共 <strong>__DEVICE_COUNT__</strong> 款 ZWRT 机型，其中 <strong>__TESTED_COUNT__</strong> 款已有实机验证记录，其余 <strong>__UNTESTED_COUNT__</strong> 款尚未实机验证。刷机前请务必核对机型、备份原厂固件与配置，并确认可自行救砖。
+    <strong>刷机提示：</strong>本仓库固件均由 GitHub Actions 自动云编译产出（上游 <code>__UPSTREAM_REPO__@__UPSTREAM_BRANCH__</code>）。页面仅展示<strong>本次已编译的 __DEVICE_COUNT__ 款机型</strong>（仓库共登记 __REGISTERED_COUNT__ 款，其余机型暂不展示，在 Actions 勾选编译后自动加入），其中 <strong>__TESTED_COUNT__</strong> 款已有实机验证记录，其余 <strong>__UNTESTED_COUNT__</strong> 款尚未实机验证。刷机前请务必核对机型、备份原厂固件与配置，并确认可自行救砖。
   </div>
 
   <div class="notice-info">
@@ -458,7 +478,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   <!-- 2. Latest Firmware Matrix -->
   <h2>
-    <span>最新固件下载（接入 __DEVICE_COUNT__ 款 ZWRT 设备）</span>
+    <span>最新固件下载（本次已编译 __DEVICE_COUNT__ / 共登记 __REGISTERED_COUNT__ 款设备）</span>
     <span class="muted" id="fw-summary-count">加载中...</span>
   </h2>
 
@@ -908,6 +928,7 @@ def render_index_html(meta: dict[str, Any], feeds: list[dict[str, Any]], base_ur
         "__BUILT_AT__": esc(meta["built_at"]),
         "__BUILT_AT_DISPLAY__": esc(meta["built_at_display"]),
         "__DEVICE_COUNT__": str(meta["device_count"]),
+        "__REGISTERED_COUNT__": str(meta.get("registered_device_count", meta["device_count"])),
         "__TESTED_COUNT__": str(meta["tested_device_count"]),
         "__UNTESTED_COUNT__": str(meta["untested_device_count"]),
         "__TOTAL_APKS__": str(total_apks),
@@ -964,8 +985,17 @@ def main() -> int:
             if len(data) < 100:
                 break
 
-    inventory, recent_releases = collect_releases(devices, releases)
+    inventory_all, recent_releases = collect_releases(devices, releases)
 
+    # 门户仅展示「本次实际参与编译的机型」，按 --profile 的 device_source 过滤；
+    # 无法解析时回退到已有 Release 的机型，仍为空则兜底展示全部登记机型。
+    compiled_slugs = resolve_compiled_slugs(args.profile, devices, inventory_all)
+    if compiled_slugs:
+        allowed = set(compiled_slugs)
+        inventory = [r for r in inventory_all if r["slug"] in allowed]
+    else:
+        inventory = inventory_all
+        print("[WARN] 未能从 --profile 解析出已编译机型，回退展示全部登记机型", file=sys.stderr)
     upstream_branch = args.upstream_branch.strip() or "next"
     remote_sha = ""
     remote_msg = ""
@@ -1005,11 +1035,12 @@ def main() -> int:
         "run_id": args.run_id,
         "run_url": args.run_url,
         "kernel_version": args.kernel_ver,
-        "device_count": len(devices),
-        "tested_device_count": sum(1 for d in devices if d.get("tested")),
-        "untested_device_count": sum(1 for d in devices if not d.get("tested")),
-        "mt76_device_count": sum(1 for d in devices if d.get("wifi") == "mt76"),
-        "ath12k_device_count": sum(1 for d in devices if d.get("wifi") == "ath12k"),
+        "device_count": len(inventory),
+        "registered_device_count": len(devices),
+        "tested_device_count": sum(1 for r in inventory if r.get("tested")),
+        "untested_device_count": sum(1 for r in inventory if not r.get("tested")),
+        "mt76_device_count": sum(1 for r in inventory if r.get("wifi_variant") == "mt76"),
+        "ath12k_device_count": sum(1 for r in inventory if r.get("wifi_variant") == "ath12k"),
         "merge_conflicts": args.merge_conflicts,
         "built_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "built_at_display": now.strftime("%Y-%m-%d %H:%M UTC"),
@@ -1029,7 +1060,7 @@ def main() -> int:
     published = sum(1 for r in inventory if r["latest"])
     print(f"=== Pages 门户已生成：{site_dir} ===")
     print(f"feed: {len(feeds)} 个，apk: {total_apks} 个，目录树总大小: {tree['total_human']}")
-    print(f"已匹配 Release 的机型: {published}/{len(inventory)}")
+    print(f"门户展示机型: {len(inventory)} 款（登记 {len(devices)} 款），其中已匹配 Release: {published}/{len(inventory)}")
     print(f"编译上游: {args.zwrt_sha[:8]} | 远程 {upstream_branch}: {remote_sha[:8] if remote_sha else 'N/A'}")
     return 0
 
