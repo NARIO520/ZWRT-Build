@@ -278,7 +278,7 @@ apk add luci-app-zmesh          # 或换成自建源里的任意包名
 - **ZTE 光猫（机型默认）**：`luci-app-zte-pon`、`luci-app-zte-sqm`、`npu-qos`、`sqm-npu-policy`（NPU 硬件整形，Smart SQM v4，含 USB WAN 自动选择与热插拔）、`zte-pon-tools`、`zte-core`
 - **ZTE 专用功能**：`luci-app-zte-iptv` + `zte-iptv-omcproxy` + `zte-iptv-msd`（IPTV）、`luci-app-zmesh` + `zmeshd` + `zmeshd-ir` + `zmesh-ctl`（EasyMesh 管理）、`luci-app-zte-oc`（NPU / CCI / NPPT 频率控制）、`luci-app-zte-audit` + `zte-audit`（NPU 行为审计）
 - **代理 / 网关**：`luci-app-prism`（轻量透明代理与 NPU TUN 控制器）、`luci-app-lumen`（纯 C 轻量网关）
-- **固件在线更新**：`luci-app-zwrt-update`（默认从 `NARIO520/ZWRT-Build1` 的 GitHub Releases 检测匹配当前机型的 sysupgrade 固件，校验 SHA-256 和镜像后在线刷入，默认保留配置；默认更新源由 `files/etc/config/zwrt_update` 指定，可在 LuCI「更新源设置」修改）
+- **固件在线更新**：`luci-app-zwrt-update`（默认从 `NARIO520/ZWRT-Build` 的 GitHub Releases 检测匹配当前机型的 sysupgrade 固件，校验 SHA-256 和镜像后在线刷入，默认保留配置；默认更新源由 `files/etc/config/zwrt_update` 指定，可在 LuCI「更新源设置」修改）
 - **主题**：仅保留 Design（`luci-theme-design`）、Vantage（`luci-theme-vantage` + `luci-app-vantage`）、Maofan（`luci-theme-maofan` + `luci-app-maofan` + `maofan-data` + `maofan-stun`）、Carbon（`luci-theme-carbon`，毛玻璃风格）、Lusion（`luci-theme-lusion`，毛玻璃风格，默认主题）；其他主题已显式禁用
 - **默认主题**：`files/etc/config/luci` 将 `/luci-static/lusion` 设为默认主题；`files/etc/uci-defaults/` 中覆盖的 Lusion、Design、Vantage、Carbon 与 `99-zx279133-theme` 脚本只负责注册主题和迁移失效的 Bootstrap 默认值，不会在首次启动或升级时覆盖当前有效主题
 - **排除 Bootstrap 主题**：上游 `luci`、`luci-light`、`default-settings` 及其中文包会通过依赖强制选入 `luci-theme-bootstrap`。`plugins.conf` 因此关闭这些元包，并显式保留 `luci-app-package-manager`、`rpcd-mod-rrdns`；原 `default-settings` 的时区、NTP、DNS 与中文软件源初始化脚本已原样放入 `files/etc/uci-defaults/99-default-settings*`

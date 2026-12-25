@@ -1,4 +1,4 @@
 config update 'main'
-	option repository 'NARIO520/ZWRT-Build1'
+	option repository 'NARIO520/ZWRT-Build'
 	option api_base 'https://api.github.com'
 	option download_base 'https://github.com'
