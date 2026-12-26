@@ -279,6 +279,9 @@ apk add luci-app-zmesh          # 或换成自建源里的任意包名
 - **ZTE 专用功能**：`luci-app-zte-iptv` + `zte-iptv-omcproxy` + `zte-iptv-msd`（IPTV）、`luci-app-zmesh` + `zmeshd` + `zmeshd-ir` + `zmesh-ctl`（EasyMesh 管理）、`luci-app-zte-oc`（NPU / CCI / NPPT 频率控制）、`luci-app-zte-audit` + `zte-audit`（NPU 行为审计）
 - **代理 / 网关**：`luci-app-prism`（轻量透明代理与 NPU TUN 控制器）、`luci-app-lumen`（纯 C 轻量网关）
 - **多线负载**：`mwan3` + `luci-app-mwan3`（dl12345 的 nftables 3.6.12 移植版，覆盖上游旧版 iptables mwan3 2.12；源码来自 `packages.extra.conf`，编入固件并发布到各机型在线软件源 `base` feed）
+- **内网穿透 / 远程访问**：`easytier` + `luci-app-easytier`（EasyTier 组网，核心为官方 2.7.0 预编译二进制，依赖 `kmod-tun` 与 `luci-compat`，源码来自 `packages.extra.conf`）、`natmap` + `luci-app-natmap`（NAT 全锥型端口映射，来自上游 `packages` / `luci` feed）
+- **远程终端**：`luci-app-ttyd` + `ttyd`（Web 终端，来自上游 `luci` / `packages` feed）
+- **KMS 激活**：`vlmcsd` + `luci-app-vlmcsd`（KMS 模拟服务器，源码来自 `gaoderby/luci-app-kms`，经 `packages.extra.conf` 引入）
 - **固件在线更新**：`luci-app-zwrt-update`（默认从 `NARIO520/ZWRT-Build` 的 GitHub Releases 检测匹配当前机型的 sysupgrade 固件，校验 SHA-256 和镜像后在线刷入，默认保留配置；默认更新源由 `files/etc/config/zwrt_update` 指定，可在 LuCI「更新源设置」修改）
 - **主题**：仅保留 Design（`luci-theme-design`）、Vantage（`luci-theme-vantage` + `luci-app-vantage`）、Maofan（`luci-theme-maofan` + `luci-app-maofan` + `maofan-data` + `maofan-stun`）、Carbon（`luci-theme-carbon`，毛玻璃风格）、Lusion（`luci-theme-lusion`，毛玻璃风格，默认主题）；其他主题已显式禁用
 - **默认主题**：`files/etc/config/luci` 将 `/luci-static/lusion` 设为默认主题；`files/etc/uci-defaults/` 中覆盖的 Lusion、Design、Vantage、Carbon 与 `99-zx279133-theme` 脚本只负责注册主题和迁移失效的 Bootstrap 默认值，不会在首次启动或升级时覆盖当前有效主题
