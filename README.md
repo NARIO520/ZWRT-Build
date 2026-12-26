@@ -235,7 +235,7 @@ Pages 门户（`https://<owner>.github.io/<repo>/`）采用与 nattsu39/ZWRT-bui
 
 - **版本状态卡片**：当前编译上游 Commit、远程 `fxfall/ZWRT@next` 最新 Commit 对比、当前工作流 Commit
 - **最新固件下载**：只展示 `configs/devices.json` 中登记的机型（当前为 `star_sg350h`、`zte_f7005mv3`、`zte_g7615`、`zte_g7615av5` 四款）；其他机型已从门户数据中删除，如需展示需在 `configs/devices.json` 补充条目并在 Actions 勾选编译。四款机型均标记为已实机验证，页面仅保留机型名称 / profile 搜索（已取消状态与类型筛选按钮），并列出最近 12 次 Release 历史
-- **在线 APK 软件源**：按机型分标签切换，每个机型展示独立 feed 目录表、可搜索/折叠的包目录树、单包直链、`packages.adb` 与 `zwrt-builder.list` 下载
+- **在线 APK 软件源**：按机型分标签切换，每个机型展示独立 feed 目录表、可搜索/折叠的包目录树（默认隐藏 `base` 基础系统包，可勾选「显示基础系统包」查看，搜索时会提示已隐藏的基础包匹配数）、单包直链、`packages.adb` 与 `zwrt-builder.list` 下载
 - 同时输出 `releases.json`、`packages-tree.json`（按机型分节）、`merge-report.json`，并为每个机型的每个 feed 目录生成静态 `index.html` 防止直接访问 404
 
 **启用前提**：

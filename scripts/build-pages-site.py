@@ -177,6 +177,15 @@ def collect_releases(
     return inventory, recent
 
 
+def _is_system_feed(rel: str) -> bool:
+    """判断目录相对路径是否位于 packages/<arch>/base（基础系统包 feed）。"""
+    parts = rel.split("/")
+    if "packages" not in parts:
+        return False
+    idx = parts.index("packages")
+    return len(parts) > idx + 2 and parts[idx + 2] == "base"
+
+
 def scan_device_tree(device: str, device_dir: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """扫描单个机型的 repos/<device>/ 目录，返回其目录树节点与 feed 列表。"""
     feeds: list[dict[str, Any]] = []
@@ -236,6 +245,9 @@ def scan_device_tree(device: str, device_dir: Path) -> tuple[dict[str, Any] | No
             "total_human": human_size(total_bytes),
             "dirs": children_dirs,
             "files": files,
+            # base feed 为基础系统包（busybox/dnsmasq/base-files 等），门户目录树默认过滤隐藏，
+            # 勾选「显示基础系统包」后显示；路径形如 repos/<机型>/packages/<arch>/base
+            "system": _is_system_feed(rel),
         }
 
     root_dirs: list[dict[str, Any]] = []
@@ -592,6 +604,9 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__B
     <label class="muted" style="display:inline-flex;align-items:center;gap:.3rem;cursor:pointer">
       <input type="checkbox" id="chk-apk-only" checked> 仅显示 <code>.apk</code>
     </label>
+    <label class="muted" style="display:inline-flex;align-items:center;gap:.3rem;cursor:pointer">
+      <input type="checkbox" id="chk-show-system"> 显示基础系统包（base feed）
+    </label>
   </div>
 
   <div class="tree-box" id="pkg-tree">
@@ -607,6 +622,18 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__B
 
     function escHtml(s) {
       return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function fmtBytes(n) {
+      let v = Number(n) || 0;
+      const units = ['B', 'KiB', 'MiB', 'GiB'];
+      for (let i = 0; i < units.length; i++) {
+        if (v < 1024 || i === units.length - 1) {
+          return i === 0 ? `${Math.trunc(v)} B` : `${v.toFixed(2)} ${units[i]}`;
+        }
+        v /= 1024;
+      }
+      return `${v} B`;
     }
 
     function fmtLocalTime(iso) {
@@ -837,25 +864,52 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__B
       return escHtml(text.slice(0, idx)) + '<mark>' + escHtml(text.slice(idx, idx + q.length)) + '</mark>' + escHtml(text.slice(idx + q.length));
     }
 
-    function filterNode(node, q, apkOnly) {
+    function filterNode(node, q, apkOnly, showSystem) {
+      // 基础系统包（base feed）默认过滤隐藏，勾选「显示基础系统包」后显示
+      if (node.system && !showSystem) return null;
       const matchedDirs = [];
+      let bytes = 0;
       for (const d of (node.dirs || [])) {
-        const sub = filterNode(d, q, apkOnly);
-        if (sub) matchedDirs.push(sub);
+        const sub = filterNode(d, q, apkOnly, showSystem);
+        if (sub) {
+          matchedDirs.push(sub);
+          bytes += sub._bytes;
+        }
       }
       const matchedFiles = (node.files || []).filter(f => {
         if (apkOnly && !f.is_apk) return false;
         if (!q) return true;
         return f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q);
       });
+      for (const f of matchedFiles) bytes += (f.size || 0);
       const count = matchedFiles.length + matchedDirs.reduce((a, b) => a + b._count, 0);
       if (count === 0) return null;
-      return { ...node, dirs: matchedDirs, files: matchedFiles, _count: count };
+      return { ...node, dirs: matchedDirs, files: matchedFiles, _count: count, _bytes: bytes };
     }
 
-    function renderDirHtml(node, q, defaultOpen) {
-      const openAttr = (q || defaultOpen) ? ' open' : '';
-      const dirsHtml = (node.dirs || []).map(d => renderDirHtml(d, q, defaultOpen && !d.files?.length)).join('');
+    // 统计 system 子树内按当前 apkOnly（及可选搜索词 q）本应显示的条目数量
+    function countSystemFiles(node, apkOnly, q) {
+      if (node.system) {
+        let n = 0;
+        const walk = sub => {
+          for (const f of (sub.files || [])) {
+            if (apkOnly && !f.is_apk) continue;
+            if (q && !(f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q))) continue;
+            n += 1;
+          }
+          (sub.dirs || []).forEach(walk);
+        };
+        walk(node);
+        return n;
+      }
+      let n = 0;
+      for (const d of (node.dirs || [])) n += countSystemFiles(d, apkOnly, q);
+      return n;
+    }
+
+    function renderDirHtml(node, q, defaultOpen, showSystem) {
+      const openAttr = (q || defaultOpen || (node.system && showSystem)) ? ' open' : '';
+      const dirsHtml = (node.dirs || []).map(d => renderDirHtml(d, q, defaultOpen && !d.files?.length, showSystem)).join('');
       const filesHtml = (node.files || []).map(f => {
         const absUrl = `${BASE_URL}/${f.path}`;
         const icon = f.is_apk ? '📦' : '📄';
@@ -878,7 +932,7 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__B
 
       return `<details class="tree-dir"${openAttr}>`
         + `<summary><span>📁 <code>${escHtml(node.label || node.name)}/</code></span>`
-        + `<span class="muted" style="font-weight:400;font-size:.82rem">(${node._count} 项 · ${escHtml(node.total_human)})</span>${browseLink}</summary>`
+        + `<span class="muted" style="font-weight:400;font-size:.82rem">(${node._count} 项 · ${escHtml(fmtBytes(node._bytes))})</span>${browseLink}</summary>`
         + `<div class="tree-children">${dirsHtml}${filesHtml}</div>`
         + `</details>`;
     }
@@ -923,23 +977,39 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__B
       const box = document.getElementById('pkg-tree');
       const q = document.getElementById('pkg-search').value.trim().toLowerCase();
       const apkOnly = document.getElementById('chk-apk-only').checked;
+      const showSystem = document.getElementById('chk-show-system').checked;
+      // 当前筛选条件下被隐藏的 base 文件数；搜索时单独统计其中的匹配数用于提示
+      const hiddenBase = showSystem ? 0 : countSystemFiles(root, apkOnly, '');
+      const hiddenBaseMatches = (q && !showSystem) ? countSystemFiles(root, apkOnly, q) : 0;
 
-      const filtered = filterNode(root, q, apkOnly);
+      const filtered = filterNode(root, q, apkOnly, showSystem);
       if (!filtered || !filtered.dirs.length) {
         document.getElementById('tree-stats').textContent = '0 项匹配';
-        box.innerHTML = '<div class="tree-empty">没有找到匹配的软件包。</div>';
+        let hint = '没有找到匹配的软件包。';
+        if (hiddenBaseMatches > 0) {
+          hint = `没有找到匹配的软件包；基础系统包中有 ${hiddenBaseMatches} 个匹配已隐藏，勾选「显示基础系统包」后可查看。`;
+        } else if (!q && hiddenBase > 0) {
+          hint = `当前机型仅有已隐藏的基础系统包（${hiddenBase} 个），勾选「显示基础系统包」后可查看。`;
+        }
+        box.innerHTML = `<div class="tree-empty">${escHtml(hint)}</div>`;
         return;
       }
 
       const deviceHint = TREE_DEVICE === 'all'
         ? ` · ${root.dirs.length} 款机型`
         : ` · ${root.label || TREE_DEVICE}`;
-      document.getElementById('tree-stats').textContent = q
-        ? `命中 ${filtered._count} 个文件（当前视图共 ${root.file_count} 个）`
-        : `共 ${filtered._count} 个文件 · ${root.total_human}${deviceHint}`;
+      if (q) {
+        const extra = hiddenBaseMatches > 0 ? `，基础系统包中另有 ${hiddenBaseMatches} 个匹配已隐藏` : '';
+        document.getElementById('tree-stats').textContent =
+          `命中 ${filtered._count} 个文件 · ${fmtBytes(filtered._bytes)}（当前视图共 ${root.file_count} 个${extra}）`;
+      } else {
+        const extra = hiddenBase > 0 ? `（已隐藏基础系统包 ${hiddenBase} 个）` : '';
+        document.getElementById('tree-stats').textContent =
+          `共 ${filtered._count} 个文件 · ${fmtBytes(filtered._bytes)}${deviceHint}${extra}`;
+      }
 
       const defaultOpen = Boolean(q) || TREE_DEVICE !== 'all';
-      box.innerHTML = filtered.dirs.map(d => renderDirHtml(d, q, defaultOpen)).join('');
+      box.innerHTML = filtered.dirs.map(d => renderDirHtml(d, q, defaultOpen, showSystem)).join('');
       box.querySelectorAll('[data-copy-url]').forEach(btn => {
         btn.addEventListener('click', () => copyText(btn.getAttribute('data-copy-url'), '已复制单包下载直链'));
       });
@@ -951,6 +1021,7 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__B
       searchTimer = setTimeout(renderPackageTree, 80);
     });
     document.getElementById('chk-apk-only').addEventListener('change', renderPackageTree);
+    document.getElementById('chk-show-system').addEventListener('change', renderPackageTree);
     document.getElementById('btn-expand-all').addEventListener('click', () => {
       document.querySelectorAll('#pkg-tree details.tree-dir').forEach(d => d.open = true);
     });
