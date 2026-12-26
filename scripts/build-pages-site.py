@@ -796,7 +796,7 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__B
     // --- 3. Per-device APK Repositories & Interactive Package Directory Tree ---
     let PACKAGE_TREE_DATA = null;
     let PKG_TREE = null;
-    let ACTIVE_DEVICE = REPO_DATA.device_order[0] || '';
+    let ACTIVE_DEVICE = REPO_DATA.device_order?.[0] || REPO_DATA.devices?.[0] || '';
 
     function feedRowsHtml(feeds) {
       return feeds.map(f =>
@@ -905,11 +905,11 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__B
     }
 
     function selectTreeDevice(device) {
-      if (device !== 'all' && !PACKAGE_TREE_DATA?.devices?.[device]) return;
       TREE_DEVICE = device;
       document.querySelectorAll('[data-tree-device]').forEach(b => {
         b.classList.toggle('active', b.dataset.treeDevice === device);
       });
+      if (device !== 'all' && !PACKAGE_TREE_DATA?.devices?.[device]) return;
       renderPackageTree();
     }
 
@@ -1015,6 +1015,7 @@ def render_index_html(
     ]
     repo_data = {
         "devices": device_order,
+        "device_order": device_order,
         "device_names": device_names,
         "feeds": feeds_by_device,
     }
