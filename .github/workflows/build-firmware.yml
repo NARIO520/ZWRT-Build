@@ -459,6 +459,20 @@ jobs:
             rm -rf "package/$name"
             cp -a "$src" "package/$name"
             rm -rf "package/$name/.git"
+            # 若上游 feed 已提供同名包（如 openwrt-25.12 的旧版 iptables mwan3），
+            # 移除 package/feeds/*/<name> 的同名定义，避免与外部版本重名冲突
+            for feed_link in package/feeds/*/"$name"; do
+              if [ -L "$feed_link" ] || [ -d "$feed_link" ]; then
+                echo "[i] 移除同名上游 feed 包: $feed_link（改用外部版本）"
+                rm -rf "$feed_link"
+              fi
+            done
+            # 外部 LuCI 包常写死 feed 内相对路径 ../../luci.mk，复制到 package/<name> 后无法解析，
+            # 统一改写为 feeds/luci/luci.mk 绝对路径
+            if grep -qE '^[[:space:]]*include[[:space:]]+\.\./\.\./luci\.mk[[:space:]]*$' "package/$name/Makefile"; then
+              sed -i -E 's|^([[:space:]]*)include[[:space:]]+\.\./\.\./luci\.mk[[:space:]]*$|\1include $(TOPDIR)/feeds/luci/luci.mk|' "package/$name/Makefile"
+              echo "  -> Makefile 已改写: include ../../luci.mk -> include \$(TOPDIR)/feeds/luci/luci.mk"
+            fi
             pkg=$(sed -n 's/^[[:space:]]*PKG_NAME[[:space:]]*[?:]*=[[:space:]]*//p' "package/$name/Makefile" | head -n1 | tr -d '[:space:]')
             echo "  -> package/$name  (PKG_NAME=${pkg:-未声明})"
             if [ -n "$pkg" ] && [ "$pkg" != "$name" ]; then
