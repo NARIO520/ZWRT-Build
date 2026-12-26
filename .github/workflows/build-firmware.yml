@@ -921,7 +921,9 @@ jobs:
   deploy-pages:
     name: 发布在线软件源与 Pages 门户
     needs: [prepare, build]
-    if: ${{ always() && !cancelled() && !inputs.check_only && (inputs.publish_run_id || inputs.release || github.event_name == 'schedule') }}
+    # prepare 必须成功（避免未勾选机型时仍执行部署、造成摘要失败但站点已更新的不一致）；
+    # build 在 publish_run_id 仅重发布场景下为 skipped，不应阻止本作业。
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && !inputs.check_only && (inputs.publish_run_id || inputs.release || github.event_name == 'schedule') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     # Pages 部署串行执行，避免两次运行同时改写站点
@@ -935,7 +937,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
       - name: 检出构建配置仓库
         uses: actions/checkout@v4
@@ -1032,15 +1034,68 @@ jobs:
             --run-id "${{ github.run_number }}" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
-      - name: 上传 Pages 站点
+      - name: 检查已上传的 Pages artifact
+        id: pages_artifact
         if: ${{ steps.key.outputs.enabled == 'true' && steps.merge.outputs.ready == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=github-pages&per_page=100" \
+            --jq '.total_count')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [ "$count" -gt 1 ]; then
+            echo "::error::当前 run 有 $count 份 github-pages artifact，重跑会触发部署冲突，请先删除多余 artifact"
+            exit 1
+          fi
+          if [ "$count" -eq 1 ]; then
+            echo "[i] 当前 run 已有 github-pages artifact，跳过上传以复用（避免同名 artifact 重复）"
+          fi
+
+      - name: 上传 Pages 站点
+        if: ${{ steps.key.outputs.enabled == 'true' && steps.merge.outputs.ready == 'true' && steps.pages_artifact.outputs.count == '0' }}
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
+      - name: 等待 Pages artifact 就绪
+        if: ${{ steps.key.outputs.enabled == 'true' && steps.merge.outputs.ready == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            res=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=github-pages&per_page=100" \
+              --jq '.artifacts | if length == 1 and .[0].expired == false and .[0].size_in_bytes > 0 then "ready" else (length | tostring) end')
+            if [ "$res" = "ready" ]; then
+              echo "[OK] github-pages artifact 已就绪（唯一、未过期且非空）"
+              exit 0
+            fi
+            if [ "$res" -gt 1 ] 2>/dev/null; then
+              echo "::error::检测到 $res 份 github-pages artifact，终止部署以避免冲突"
+              exit 1
+            fi
+            echo "[i] 等待 github-pages artifact 元数据可见（$i/30，当前 $res 份）"
+            sleep 2
+          done
+          echo "::error::等待 github-pages artifact 超时"
+          exit 1
+
       - name: 部署到 GitHub Pages
         id: deployment
         if: ${{ steps.key.outputs.enabled == 'true' && steps.merge.outputs.ready == 'true' }}
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      - name: 等待部署重试
+        if: ${{ !cancelled() && steps.key.outputs.enabled == 'true' && steps.merge.outputs.ready == 'true' && steps.deployment.outcome == 'failure' }}
+        run: |
+          echo "::warning::首次 deploy-pages 失败，5 秒后重试一次（不重复上传 artifact）"
+          sleep 5
+
+      - name: 重试部署到 GitHub Pages
+        id: deployment_retry
+        if: ${{ !cancelled() && steps.key.outputs.enabled == 'true' && steps.merge.outputs.ready == 'true' && steps.deployment.outcome == 'failure' }}
         uses: actions/deploy-pages@v4
 
       - name: 写入任务摘要

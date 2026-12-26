@@ -80,7 +80,9 @@ def detect_active_arch_feeds(packageinfo_path: Path, enabled_pkgs: set[str]) -> 
     return sorted(feeds)
 
 
-def build_repo_lines(base_url: str, device: str, arch_feeds: list[str], target: str, arch: str) -> list[str]:
+def build_repo_lines(
+    base_url: str, device: str, arch_feeds: list[str], target: str, arch: str, include_target: bool
+) -> list[str]:
     base = f"{base_url.rstrip('/')}/repos/{device}"
     lines = [
         "# ZWRT-Build 在线 APK 软件源（构建时按机型生成，与官方 distfeeds.list 并存）",
@@ -89,7 +91,9 @@ def build_repo_lines(base_url: str, device: str, arch_feeds: list[str], target: 
     ]
     for feed in sorted(arch_feeds):
         lines.append(f"{base}/packages/{arch}/{feed}/packages.adb")
-    lines.append(f"{base}/targets/{target}/packages/packages.adb")
+    # 只在本机型确实产出 target 包（kmod 等）时写入，避免指向不存在的 packages.adb
+    if include_target:
+        lines.append(f"{base}/targets/{target}/packages/packages.adb")
     return lines
 
 
@@ -121,11 +125,17 @@ def main() -> int:
     else:
         print(f"[WARN] 未找到 {packageinfo_path}，使用保守 feed 列表: {', '.join(arch_feeds)}", file=sys.stderr)
 
-    lines = build_repo_lines(args.base_url, args.device, arch_feeds, args.target, args.arch)
+    # 与「收集产物」打包 pkg-bundle.tar 的路径保持一致：只有存在 .apk 才会发布该 target 源
+    target_pkg_dir = zwrt_dir / "bin" / "targets" / args.target / "packages"
+    has_target_pkgs = target_pkg_dir.is_dir() and any(target_pkg_dir.glob("*.apk"))
+    if not has_target_pkgs:
+        print(f"[WARN] 未找到 {target_pkg_dir}/*.apk，固件列表不写入 targets 源", file=sys.stderr)
+
+    lines = build_repo_lines(args.base_url, args.device, arch_feeds, args.target, args.arch, has_target_pkgs)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     out_path.chmod(0o644)
-    print(f"=== Generated {out_path} (device={args.device}, arch={args.arch}, target={args.target}, feeds={len(arch_feeds)}) ===")
+    print(f"=== Generated {out_path} (device={args.device}, arch={args.arch}, target={args.target}, feeds={len(arch_feeds)}, target_pkgs={'yes' if has_target_pkgs else 'no'}) ===")
     for line in lines:
         print(f"  {line}")
     return 0
