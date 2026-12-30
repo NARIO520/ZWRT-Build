@@ -534,6 +534,7 @@ jobs:
           fi
 
           add_list=""
+          mod_list=""
           del_list=""
           for cf in "${conf_files[@]}"; do
             echo "[i] 读取插件清单: $cf"
@@ -543,6 +544,7 @@ jobs:
               [ -z "$line" ] && continue
               case "$line" in
                 -*) del_list="$del_list ${line#-}" ;;
+                *=m) mod_list="$mod_list ${line%=m}" ;;
                  *) add_list="$add_list $line" ;;
               esac
             done < "$cf"
@@ -550,12 +552,22 @@ jobs:
 
           : > plugin-extra.config
           # 机型级 plugins-<机型>.conf 里的 "-包名" 覆盖全局启用：
-          # 同名包不能再写 =y，否则 sort 后 =y 排在 =n 之后，会反过来生效
+          # 同名包不能再写 =y/=m，否则 sort 后 =y 排在 =n 之后，会反过来生效
           for n in $add_list; do
             case " $del_list " in
               *" $n "*) echo "[i] $n 已被机型清单关闭，跳过启用"; continue ;;
             esac
             echo "CONFIG_PACKAGE_${n}=y" >> plugin-extra.config
+          done
+          # 包名=m：只编译成 APK 用于在线软件源，不安装进固件镜像
+          for n in $mod_list; do
+            case " $del_list " in
+              *" $n "*) echo "[i] $n 已被机型清单关闭，跳过仅在线编译"; continue ;;
+            esac
+            case " $add_list " in
+              *" $n "*) echo "[i] $n 已在固件启用列表（=y），忽略其 =m 标记"; continue ;;
+            esac
+            echo "CONFIG_PACKAGE_${n}=m" >> plugin-extra.config
           done
           for n in $del_list; do echo "CONFIG_PACKAGE_${n}=n" >> plugin-extra.config; done
           sort -u plugin-extra.config -o plugin-extra.config
@@ -578,16 +590,40 @@ jobs:
               rc=1
             fi
           done
+          # 仅在线软件源的包（=m）：必须被编译，但不能装进固件；
+          # 如果被其它 =y 包强制 select 成 =y，只能警告（它仍会进固件）
+          for n in $mod_list; do
+            case " $del_list " in
+              *" $n "*) continue ;;
+            esac
+            case " $add_list " in
+              *" $n "*) continue ;;
+            esac
+            if grep -q "^CONFIG_PACKAGE_${n}=m" .config; then
+              :
+            elif grep -q "^CONFIG_PACKAGE_${n}=y" .config; then
+              echo "::warning::软件源包 '$n' 被其它固件包强制选中为 =y，会随固件一起编入"
+            elif grep -q "^# CONFIG_PACKAGE_${n} is not set" .config; then
+              echo "::error::软件源包 '$n' 存在但被关闭了（依赖不满足或与其它包冲突）"
+              rc=1
+            else
+              echo "::error::软件源包 '$n' 在配置里不存在：名字拼错、所在 feed 没装，或外部插件的 PKG_NAME 与包名不一致"
+              rc=1
+            fi
+          done
           for n in $del_list; do
             if grep -q "^CONFIG_PACKAGE_${n}=y" .config; then
               echo "::warning::插件 '$n' 仍被启用（多半被其它包 select 强制），要关掉得改代码层"
             fi
           done
 
-          echo "=== 当前启用的 LuCI 应用 ==="
+          echo "=== 当前启用的 LuCI 应用（编入固件） ==="
           grep -oP '^CONFIG_PACKAGE_\Kluci-app-[a-z0-9-]+(?==y)' .config | sort | tr '\n' ' ' || true
           echo
-          echo "=== 已选中包总数: $(grep -c '^CONFIG_PACKAGE_.*=y' .config) ==="
+          echo "=== 仅在线软件源的 LuCI 应用（=m，不装进固件） ==="
+          grep -oP '^CONFIG_PACKAGE_\Kluci-app-[a-z0-9-]+(?==m)' .config | sort | tr '\n' ' ' || true
+          echo
+          echo "=== 已选中包总数: $(grep -c '^CONFIG_PACKAGE_.*=y' .config) 个；仅在线软件源: $(grep -c '^CONFIG_PACKAGE_.*=m' .config) 个 ==="
           exit $rc
 
       # defconfig 之后 tmp/.packageinfo 才完整，这里按实际启用的 feed 重写软件源列表，
@@ -827,10 +863,13 @@ jobs:
           # ---------- 3) 本次插件清单 ----------
           ENABLED=$(grep '^CONFIG_PACKAGE_.*=y' plugin-extra.config 2>/dev/null \
                     | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort || true)
-          LUCI_APP=$(grep -oP '^CONFIG_PACKAGE_\Kluci-app-[a-z0-9.-]+' .config | sort -u || true)
-          LUCI_THEME=$(grep -oP '^CONFIG_PACKAGE_\Kluci-theme-[a-z0-9.-]+' .config | sort -u || true)
+          ONLINE_ONLY=$(grep '^CONFIG_PACKAGE_.*=m' plugin-extra.config 2>/dev/null \
+                    | sed 's/^CONFIG_PACKAGE_//; s/=m$//' | sort || true)
+          LUCI_APP=$(grep -oP '^CONFIG_PACKAGE_\Kluci-app-[a-z0-9.-]+(?==y)' .config | sort -u || true)
+          LUCI_THEME=$(grep -oP '^CONFIG_PACKAGE_\Kluci-theme-[a-z0-9.-]+(?==y)' .config | sort -u || true)
           # 把多行列表压成 `a`、`b` 一行，正文更紧凑
           JOIN_E=$(printf '%s\n' "$ENABLED" | awk 'NF{printf "%s`%s`", (n++ ? "、" : ""), $0}')
+          JOIN_O=$(printf '%s\n' "$ONLINE_ONLY" | awk 'NF{printf "%s`%s`", (n++ ? "、" : ""), $0}')
           JOIN_L=$(printf '%s\n%s\n' "$LUCI_APP" "$LUCI_THEME" | awk 'NF{printf "%s`%s`", (n++ ? "、" : ""), $0}')
 
           # ---------- 4) 完整包清单（作为附件，方便核对） ----------
@@ -855,6 +894,7 @@ jobs:
             echo "### 编入的插件"
             echo
             echo "- 插件清单：${JOIN_E:-（plugins.conf 未勾选额外插件，仅机型默认包）}"
+            if [ -n "$JOIN_O" ]; then echo "- 仅在线软件源（不编入固件，刷机后 \`apk add\` 安装）：${JOIN_O}"; fi
             if [ -n "$JOIN_L" ]; then echo "- LuCI 界面：${JOIN_L}"; fi
             echo "- 完整包清单：附件 \`packages-${DEVICE}.txt\`（$(wc -l < "upload/packages-${DEVICE}.txt") 项，含机型默认包）"
             echo

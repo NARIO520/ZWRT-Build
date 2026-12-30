@@ -44,7 +44,7 @@ ZWRT-Build/
 | 文件 | 作用 | 不写会怎样 |
 |---|---|---|
 | `build-firmware.yml` | 定义编译、打包、发布、清理全流程 | 无法构建 |
-| `plugins.conf` | 一行一个包名，`-` 前缀表示强制关闭 | 只编机型默认包 |
+| `plugins.conf` | 一行一个包名，`-` 前缀强制关闭，`=m` 后缀仅编入在线软件源 | 只编机型默认包 |
 | `packages.extra.conf` | `包名 仓库地址 包目录`，从外部仓库拉源码 | 外部插件不可用 |
 | `feeds.extra.conf` | 追加 `src-git` feed | 只用上游四个默认 feed |
 | `files/` | 直接覆盖到固件根目录（如 `files/etc/config/network`） | 使用上游默认配置 |
@@ -231,6 +231,8 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 沿用上游 OpenWrt「按目录放 `.apk` + 同目录 `packages.adb`」的 feed 结构。编译阶段每个机型把本次产出的 `.apk`（含 `kmod-*`）按 `bin/` 原目录结构打包上传 `ZWRT-PKGS-<机型>-<run>`；`deploy-pages` 下载各机型软件包集合后**不再跨机型合并**，而是按机型分别复制到 `repos/<机型>/`，再用固定私钥 `APK_SIGNING_KEY` 为该机型的每个 feed 目录重新生成签名索引 `packages.adb`。各机型专属包（`base-files`、板级脚本、kmod、Wi-Fi 固件等）互不覆盖，设备也只会看到本机型的包。固件内置对应的 `/etc/apk/keys/public-key.pem`，可校验这里的包；固件内 `zwrt-builder.list` 按 `--device` 与 `tmp/.packageinfo` 检测实际启用的 feed 自动生成，避免引用不存在的目录。
 
+插件清单支持 `包名=m`（OpenWrt 的 `CONFIG_PACKAGE_xxx=m`）：这类包仍会完整编译并打进本次 `ZWRT-PKGS-*`，因此会出现在各机型的在线软件源里，但**不会安装进固件镜像**；对应的中文翻译包（`luci-i18n-*-zh-cn`）同样可按 `=m` 放入软件源。当前 `mwan3`、`easytier`、`ttyd`、`vlmcsd` 四组插件（核心 + LuCI 界面 + 中文翻译）均采用这种方式，刷机后按需安装即可，例如 `apk update && apk add luci-app-mwan3`。工作流会校验 `=m` 包确实处于 `=m`（被其它固件包强制 `select` 成 `=y` 时会告警），并在 Release 说明里与「编入固件的插件」分开列出。
+
 Pages 门户（`https://<owner>.github.io/<repo>/`）采用与 nattsu39/ZWRT-builder 相同的界面结构：
 
 - **版本状态卡片**：当前编译上游 Commit、远程 `fxfall/ZWRT@next` 最新 Commit 对比、当前工作流 Commit
@@ -252,6 +254,12 @@ Pages 门户（`https://<owner>.github.io/<repo>/`）采用与 nattsu39/ZWRT-bui
 ```sh
 apk update
 apk add luci-app-zmesh          # 或换成自建源里的任意包名
+
+# 四个默认仅在线软件源提供的插件（核心 + LuCI + 中文翻译，按需选装）
+apk add mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn
+apk add easytier luci-app-easytier luci-i18n-easytier-zh-cn
+apk add ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn
+apk add vlmcsd luci-app-vlmcsd luci-i18n-vlmcsd-zh-cn
 ```
 
 也可在 LuCI「系统 → 软件包管理器」里刷新列表后安装。更换 `APK_SIGNING_KEY` 后，旧固件里的公钥仍对应旧密钥，需要重刷一次新固件才能信任新源。
@@ -278,10 +286,12 @@ apk add luci-app-zmesh          # 或换成自建源里的任意包名
 - **ZTE 光猫（机型默认）**：`luci-app-zte-pon`、`luci-app-zte-sqm`、`npu-qos`、`sqm-npu-policy`（NPU 硬件整形，Smart SQM v4，含 USB WAN 自动选择与热插拔）、`zte-pon-tools`、`zte-core`
 - **ZTE 专用功能**：`luci-app-zte-iptv` + `zte-iptv-omcproxy` + `zte-iptv-msd`（IPTV）、`luci-app-zmesh` + `zmeshd` + `zmeshd-ir` + `zmesh-ctl`（EasyMesh 管理）、`luci-app-zte-oc`（NPU / CCI / NPPT 频率控制）、`luci-app-zte-audit` + `zte-audit`（NPU 行为审计）
 - **代理 / 网关**：`luci-app-prism`（轻量透明代理与 NPU TUN 控制器）、`luci-app-lumen`（纯 C 轻量网关）
-- **多线负载**：`mwan3` + `luci-app-mwan3`（dl12345 的 nftables 3.6.12 移植版，覆盖上游旧版 iptables mwan3 2.12；源码来自 `packages.extra.conf`，编入固件并发布到各机型在线软件源 `base` feed）
-- **内网穿透 / 远程访问**：`easytier` + `luci-app-easytier`（EasyTier 组网，核心为官方 2.7.0 预编译二进制，依赖 `kmod-tun` 与 `luci-compat`，源码来自 `packages.extra.conf`）、`natmap` + `luci-app-natmap`（NAT 全锥型端口映射，来自上游 `packages` / `luci` feed）
-- **远程终端**：`luci-app-ttyd` + `ttyd`（Web 终端，来自上游 `luci` / `packages` feed）
-- **KMS 激活**：`vlmcsd` + `luci-app-vlmcsd`（KMS 模拟服务器，源码来自 `gaoderby/luci-app-kms`，经 `packages.extra.conf` 引入）
+- **仅在线软件源（不预装进固件）**：
+  - **多线负载**：`mwan3` + `luci-app-mwan3` + `luci-i18n-mwan3-zh-cn`（dl12345 的 nftables 3.6.12 移植版，源码来自 `packages.extra.conf`，`plugins.conf` 中标记为 `=m`，刷机后 `apk add luci-app-mwan3` 安装）
+  - **内网穿透 / 远程访问**：`easytier` + `luci-app-easytier` + `luci-i18n-easytier-zh-cn`（EasyTier 组网，核心为官方 2.7.0 预编译二进制，依赖 `kmod-tun` 与 `luci-compat`，源码来自 `packages.extra.conf`，标记为 `=m`）
+  - **远程终端**：`ttyd` + `luci-app-ttyd` + `luci-i18n-ttyd-zh-cn`（Web 终端，来自上游 `packages` / `luci` feed，标记为 `=m`）
+  - **KMS 激活**：`vlmcsd` + `luci-app-vlmcsd` + `luci-i18n-vlmcsd-zh-cn`（KMS 模拟服务器，源码来自 `gaoderby/luci-app-kms`，经 `packages.extra.conf` 引入，标记为 `=m`）
+- **内网穿透 / 远程访问（编入固件）**：`natmap` + `luci-app-natmap`（NAT 全锥型端口映射，来自上游 `packages` / `luci` feed）
 - **固件在线更新**：`luci-app-zwrt-update`（默认从 `NARIO520/ZWRT-Build` 的 GitHub Releases 检测匹配当前机型的 sysupgrade 固件，校验 SHA-256 和镜像后在线刷入，默认保留配置；默认更新源由 `files/etc/config/zwrt_update` 指定，可在 LuCI「更新源设置」修改）
 - **主题**：仅保留 Design（`luci-theme-design`）、Vantage（`luci-theme-vantage` + `luci-app-vantage`）、Maofan（`luci-theme-maofan` + `luci-app-maofan` + `maofan-data` + `maofan-stun`）、Carbon（`luci-theme-carbon`，毛玻璃风格）、Lusion（`luci-theme-lusion`，毛玻璃风格，默认主题）；其他主题已显式禁用
 - **默认主题**：`files/etc/config/luci` 将 `/luci-static/lusion` 设为默认主题；`files/etc/uci-defaults/` 中覆盖的 Lusion、Design、Vantage、Carbon 与 `99-zx279133-theme` 脚本只负责注册主题和迁移失效的 Bootstrap 默认值，不会在首次启动或升级时覆盖当前有效主题
