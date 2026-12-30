@@ -106,6 +106,8 @@ ZWRT-Build/
 
 定时构建编 `star_sg350h` + `zte_g7615` + `zte_f7005mv3` + `zte_g7615av5`，四台并行、一次出齐；面板前四台就是这四台。
 
+> **子目标（subtarget）**：上游 `master` 把 zte 目标拆成了 `zx279133` 与 `zx279132` 两个子目标——SG350H、F7005MV3、G7615AV5 在 `zte/zx279133`，**G7615 V1 在 `zte/zx279132`**。每个机型的 `subtarget` 登记在 `configs/devices.json`，工作流按它写入 `CONFIG_TARGET_zte_<子目标>_DEVICE_<机型>=y`，产物路径、在线软件源 `targets/zte/<子目标>/packages` 与发布目录也都跟着机型自己的子目标走（未登记的机型回退 `zx279133`）。
+
 > **G7615 V1 已恢复 PCIe/Wi-Fi 与 `sysupgrade.bin`**：上游（原 `next` 分支）在 2026-12-14/15 合入 `a89eb08`、`356d446`、`ce48c36` 等提交，重新启用设备树中的 `pcie0/pcie1/msi0/msi1/woe`（仅 `pcie2/msi2` 仍为 `disabled`），修复 ZX279132 冷启动 PCIe AXI 挂死、WAN DHCP/端口同步与 PVT hwmon，并默认装配原生 MT7916 Wi-Fi（`kmod-mt7915e`、`kmod-mt7916-firmware`、`wpad-openssl`、`zte-wlan-caldata`）与 `zte-meshd`/`luci-app-zmesh`。本仓库已将 G7615 V1 列为已实机验证机型，刷机前仍请确认能自行救砖。
 >
 > **带 Wi-Fi 的 PON 机型状态**：G7615 与 G7615AV5 已完成实机验证；F7615MV30 已实机验证刷机/Wi-Fi/USB，O5 待带纤实测；G7715V5 已实机验证持久化 NAND/PON/USB，Wi-Fi 7 QCN9224 仍待修复；其余带 Wi-Fi 机型（SK-D849N CU、F7615UV3b、F7615MV3、G7615V2）上游仍标测试/实机验证中。
@@ -197,7 +199,10 @@ upstream_ref: 'master'            # 跟随上游默认分支最新
 ```
 immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-squashfs-sysupgrade.bin
 immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
+immortalwrt-<版本号>-<时间戳>-zte-zx279132-zte_g7615-squashfs-sysupgrade.bin
 ```
+
+中间的目标/子目标段随机型走（G7615 V1 为 `zte-zx279132`，其余默认四台为 `zte-zx279133`）。
 
 `时间戳` 为北京时间 `yymmdd-HHMM`（如 `261205-2130`），同一次构建的版本号会同时写进文件名和 `/etc/openwrt_release`，刷完后在 LuCI 概览页可以对照。
 
@@ -227,7 +232,7 @@ immortalwrt-<版本号>-<时间戳>-zte-zx279133-star_sg350h-initramfs.itb
 
 - 官方源：`/etc/apk/repositories.d/distfeeds.list`（`base` + `packages` / `luci` / `routing` / `telephony`，只有用户态包/插件，不含 kmods）
 - 自建源：`/etc/apk/repositories.d/zwrt-builder.list`，**按机型独立**，只指向本机型的源目录（**含 kmod 内核模块**）：
-  `repos/<机型>/packages/aarch64_cortex-a53/{base,luci,packages,routing}/packages.adb` 与 `repos/<机型>/targets/zte/zx279133/packages/packages.adb`（未构建的 feed 不会写入固件列表）
+  `repos/<机型>/packages/aarch64_cortex-a53/{base,luci,packages,routing}/packages.adb` 与 `repos/<机型>/targets/zte/<子目标>/packages/packages.adb`（未构建的 feed 不会写入固件列表；`<子目标>` 取该机型 `configs/devices.json` 里的 `subtarget`，G7615 V1 为 `zx279132`，其余默认四台为 `zx279133`）
 
 沿用上游 OpenWrt「按目录放 `.apk` + 同目录 `packages.adb`」的 feed 结构。编译阶段每个机型把本次产出的 `.apk`（含 `kmod-*`）按 `bin/` 原目录结构打包上传 `ZWRT-PKGS-<机型>-<run>`；`deploy-pages` 下载各机型软件包集合后**不再跨机型合并**，而是按机型分别复制到 `repos/<机型>/`，再用固定私钥 `APK_SIGNING_KEY` 为该机型的每个 feed 目录重新生成签名索引 `packages.adb`。各机型专属包（`base-files`、板级脚本、kmod、Wi-Fi 固件等）互不覆盖，设备也只会看到本机型的包。固件内置对应的 `/etc/apk/keys/public-key.pem`，可校验这里的包；固件内 `zwrt-builder.list` 按 `--device` 与 `tmp/.packageinfo` 检测实际启用的 feed 自动生成，避免引用不存在的目录。
 

@@ -3,7 +3,7 @@
 
 输入：deploy-pages 下载的 ZWRT-PKGS-* artifact，每个内含 pkg-bundle.tar，结构为
   bin/packages/aarch64_cortex-a53/<feed>/*.apk   （用户态 feed）
-  bin/targets/zte/zx279133/packages/*.apk        （kmod 等 target 包）
+  bin/targets/<target>/packages/*.apk            （kmod 等 target 包，<target> 取 meta.env 的 TARGET，如 zte/zx279133、zte/zx279132）
   public-key.pem / tools/apk / tools/lib / meta.env
 
 输出：<site>/repos/<机型>/packages/<arch>/<feed>/ 与 <site>/repos/<机型>/targets/<target>/packages/，
@@ -63,7 +63,8 @@ def main() -> int:
     ap.add_argument("--bundles", required=True, help="directory containing */pkg-bundle.tar")
     ap.add_argument("--site", required=True)
     ap.add_argument("--arch", default="aarch64_cortex-a53")
-    ap.add_argument("--target", default="zte/zx279133")
+    ap.add_argument("--target", default="zte/zx279133",
+                    help="fallback target when meta.env has no TARGET (old bundles)")
     ap.add_argument("--meta-out", default="", help="write KEY=VALUE lines (for $GITHUB_OUTPUT)")
     args = ap.parse_args()
 
@@ -109,6 +110,8 @@ def main() -> int:
         dest_base = site / "repos" / device
         dev_apk = 0
         dev_feeds: list[str] = []
+        # 上游按 SoC 拆分子目标（G7615 V1 在 zte/zx279132，其余在 zte/zx279133），按机型取自己的 target
+        dev_target = parse_env_file(root / "meta.env").get("TARGET") or args.target
 
         arch_root = root / "bin" / "packages" / args.arch
         if arch_root.is_dir():
@@ -124,11 +127,11 @@ def main() -> int:
                 dev_feeds.append(str((dest_dir.relative_to(site))))
                 dev_apk += len(apks)
 
-        target_root = root / "bin" / "targets" / args.target / "packages"
+        target_root = root / "bin" / "targets" / dev_target / "packages"
         if target_root.is_dir():
             apks = sorted(target_root.glob("*.apk"))
             if apks:
-                dest_dir = dest_base / "targets" / args.target / "packages"
+                dest_dir = dest_base / "targets" / dev_target / "packages"
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 for apk in apks:
                     shutil.copy2(apk, dest_dir / apk.name)
@@ -138,6 +141,7 @@ def main() -> int:
 
         dev_feeds.sort()
         per_device[device] = {
+            "target": dev_target,
             "feed_count": len(dev_feeds),
             "apk_count": dev_apk,
             "feeds": dev_feeds,

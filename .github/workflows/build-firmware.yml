@@ -254,6 +254,16 @@ jobs:
           path: cfg
           fetch-depth: 1
 
+      - name: 解析机型子目标
+        run: |
+          set -euo pipefail
+          # 上游 master 起 zte 目标拆成 zx279133 / zx279132 两个子目标（G7615 V1 在 zx279132），
+          # 机型→子目标登记在 configs/devices.json，未登记时回退 zx279133
+          SUBTARGET=$(python3 -c 'import json,sys; devs=json.load(open(sys.argv[1],encoding="utf-8")).get("devices",[]); m=[d.get("subtarget") for d in devs if d.get("slug")==sys.argv[2] and d.get("subtarget")]; print(m[0] if m else "zx279133")' "$GITHUB_WORKSPACE/cfg/configs/devices.json" "$DEVICE")
+          SUBTARGET="${SUBTARGET//[[:space:]]/}"
+          echo "SUBTARGET=$SUBTARGET" >> "$GITHUB_ENV"
+          echo "[i] 机型 ${DEVICE} 子目标: ${SUBTARGET}（目标 zte/${SUBTARGET}）"
+
       - name: 拉取上游源码到 /mnt
         id: upstream
         run: |
@@ -320,7 +330,7 @@ jobs:
           echo "[OK] 已载入固定 APK 签名密钥（固件公钥由 private-key.pem 派生）"
 
       # 自建 Pages 源按机型独立（repos/<机型>/packages/<arch>/{base,luci,packages,routing} +
-      # repos/<机型>/targets/zte/zx279133/packages），各目录独立签名 packages.adb；固件内写入 zwrt-builder.list。
+      # repos/<机型>/targets/zte/<子目标>/packages），各目录独立签名 packages.adb；固件内写入 zwrt-builder.list。
       # distfeeds.list 由上游 feeds.mk 按 CONFIG_PER_FEED_REPO + FEED_* 生成，官方源保留，两者并存。
       # 实际启用的 feed 会在 defconfig 后由 scripts/gen-apk-repo-list.py 按 --device 与 tmp/.packageinfo 重写。
       - name: 写入在线软件源配置
@@ -343,7 +353,7 @@ jobs:
               for feed in base luci packages routing; do
                 echo "${pages_base}/repos/${DEVICE}/packages/aarch64_cortex-a53/${feed}/packages.adb"
               done
-              echo "${pages_base}/repos/${DEVICE}/targets/zte/zx279133/packages/packages.adb"
+              echo "${pages_base}/repos/${DEVICE}/targets/zte/${SUBTARGET}/packages/packages.adb"
             } > "$repo_list"
             echo "[i] 自建 Pages 源（按机型独立）: ${pages_base}/repos/${DEVICE}/packages/aarch64_cortex-a53/<feed>/packages.adb"
           else
@@ -490,8 +500,8 @@ jobs:
           # 的内容；SIGNED_PACKAGES 会选入 openwrt-keyring，安装官方 apk 公钥用于校验在线包
           cat > .config <<EOF
           CONFIG_TARGET_zte=y
-          CONFIG_TARGET_zte_zx279133=y
-          CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y
+          CONFIG_TARGET_zte_${SUBTARGET}=y
+          CONFIG_TARGET_zte_${SUBTARGET}_DEVICE_${DEVICE}=y
           CONFIG_LUCI_LANG_zh_Hans=y
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
@@ -503,8 +513,8 @@ jobs:
           CONFIG_SIGNED_PACKAGES=y
           EOF
           make defconfig
-          grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config \
-            || { echo "::error::机型 ${DEVICE} 未生效：名称拼错，或当前源码还没有这个机型（先 Sync fork）"; exit 1; }
+          grep -q "^CONFIG_TARGET_zte_${SUBTARGET}_DEVICE_${DEVICE}=y" .config \
+            || { echo "::error::机型 ${DEVICE} 未生效（子目标 zte/${SUBTARGET}）：名称拼错、子目标不对，或当前源码还没有这个机型"; exit 1; }
           grep -q '^CONFIG_PER_FEED_REPO=y' .config \
             || echo "::warning::CONFIG_PER_FEED_REPO 未生效，在线软件源将只有 base 仓库"
           for f in packages luci routing telephony; do
@@ -642,6 +652,7 @@ jobs:
             --zwrt-dir . \
             --device "$DEVICE" \
             --base-url "$pages_base" \
+            --target "zte/${SUBTARGET}" \
             --out files/etc/apk/repositories.d/zwrt-builder.list
           echo "[OK] 固件内 zwrt-builder.list:"
           cat files/etc/apk/repositories.d/zwrt-builder.list
@@ -734,7 +745,7 @@ jobs:
           cd "$BUILD_DIR/repo"
           echo "=== df -h ==="; df -h / /mnt || true
           echo "=== du ==="; du -sh build_dir dl staging_dir bin 2>/dev/null || true
-          echo "=== 产物 ==="; find bin/targets/zte/zx279133 -maxdepth 1 -type f -printf '%s\t%p\n' 2>/dev/null | sort -n || true
+          echo "=== 产物 ==="; find "bin/targets/zte/${SUBTARGET:-zx279133}" -maxdepth 1 -type f -printf '%s\t%p\n' 2>/dev/null | sort -n || true
 
       - name: 收集产物
         if: ${{ !inputs.check_only }}
@@ -750,7 +761,7 @@ jobs:
 
           mkdir -p upload
           shopt -s nullglob
-          files=(bin/targets/zte/zx279133/*.bin bin/targets/zte/zx279133/*.itb)
+          files=(bin/targets/zte/"${SUBTARGET}"/*.bin bin/targets/zte/"${SUBTARGET}"/*.itb)
           if [ ${#files[@]} -eq 0 ]; then
             echo "::error::未找到固件产物，编译可能未真正完成"; exit 1
           fi
@@ -769,7 +780,7 @@ jobs:
             esac
           done
 
-          for f in bin/targets/zte/zx279133/*.manifest bin/targets/zte/zx279133/*.sha256sums; do
+          for f in bin/targets/zte/"${SUBTARGET}"/*.manifest bin/targets/zte/"${SUBTARGET}"/*.sha256sums; do
             [ -f "$f" ] && cp -v "$f" upload/
           done
           cp .config "upload/config-${DEVICE}.txt"
@@ -779,9 +790,9 @@ jobs:
           if [ "${APK_REPO_ENABLED:-false}" = "true" ] && [ "${SHOULD_PUBLISH:-false}" = "true" ]; then
             bundle="$BUILD_DIR/pkg-bundle"
             rm -rf "$bundle"
-            mkdir -p "$bundle/bin/targets/zte/zx279133" "$bundle/bin/packages/aarch64_cortex-a53" "$bundle/tools/lib"
-            if [ -d bin/targets/zte/zx279133/packages ]; then
-              cp -a bin/targets/zte/zx279133/packages "$bundle/bin/targets/zte/zx279133/"
+            mkdir -p "$bundle/bin/targets/zte/${SUBTARGET}" "$bundle/bin/packages/aarch64_cortex-a53" "$bundle/tools/lib"
+            if [ -d "bin/targets/zte/${SUBTARGET}/packages" ]; then
+              cp -a "bin/targets/zte/${SUBTARGET}/packages" "$bundle/bin/targets/zte/${SUBTARGET}/"
             fi
             if [ -d bin/packages/aarch64_cortex-a53 ]; then
               cp -a bin/packages/aarch64_cortex-a53/. "$bundle/bin/packages/aarch64_cortex-a53/"
@@ -819,6 +830,7 @@ jobs:
               [ -n "$KVER" ] || KVER="7.3.10"
               {
                 echo "DEVICE=${DEVICE}"
+                echo "TARGET=zte/${SUBTARGET}"
                 echo "ZWRT_SHA=$(git rev-parse HEAD)"
                 echo "ZWRT_REF=${UPSTREAM_REF}"
                 echo "KERNEL_VERSION=${KVER}"
@@ -968,7 +980,7 @@ jobs:
 
   # 按机型独立发布本次各机型上传的原始 APK feed（含 kmod），各机型分别按 feed 目录签名 packages.adb 并部署 Pages 门户
   #   https://<owner>.github.io/<repo>/repos/<机型>/packages/aarch64_cortex-a53/<feed>/packages.adb
-  #   https://<owner>.github.io/<repo>/repos/<机型>/targets/zte/zx279133/packages/packages.adb
+  #   https://<owner>.github.io/<repo>/repos/<机型>/targets/zte/<子目标>/packages/packages.adb
   #   https://<owner>.github.io/<repo>/repos/<机型>/zwrt-builder.list
   #   https://<owner>.github.io/<repo>/public-key.pem
   # 与官方 distfeeds.list 并存；门户包含版本状态卡片、固件下载列表、Release 历史与按机型分标签的包目录树
@@ -1044,6 +1056,7 @@ jobs:
           fi
           rm -rf site; mkdir -p site
           set +e
+          # --target 只是旧产物（meta.env 里还没有 TARGET）的兜底；新产物按机型自己的子目标发布
           python3 scripts/merge-apk-repo.py \
             --bundles bundles \
             --site site \
@@ -1163,7 +1176,7 @@ jobs:
           {
             echo "## 在线软件源与 Pages 门户"
             echo "- 门户：$PAGE_URL/"
-            echo "- 软件源目录（按机型独立）：repos/<机型>/packages/aarch64_cortex-a53/<feed>/packages.adb 与 repos/<机型>/targets/zte/zx279133/packages/packages.adb"
+            echo "- 软件源目录（按机型独立）：repos/<机型>/packages/aarch64_cortex-a53/<feed>/packages.adb 与 repos/<机型>/targets/zte/<子目标>/packages/packages.adb"
             echo "- 固件内列表：/etc/apk/repositories.d/zwrt-builder.list（对应 $PAGE_URL/repos/<机型>/zwrt-builder.list）"
             echo "- feed：$FEED_COUNT 个，APK（含 kmod）：$PKG_COUNT 个，站点约 $TOTAL_MB MiB"
             echo "- 按机型独立发布：各机型专属包（base-files、板级脚本、kmod、Wi-Fi 固件等）互不覆盖，详情见 merge-report.json"

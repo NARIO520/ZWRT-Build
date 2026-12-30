@@ -5,4 +5,4 @@ https://nario520.github.io/ZWRT-Build/repos/<机型>/packages/aarch64_cortex-a53
 https://nario520.github.io/ZWRT-Build/repos/<机型>/packages/aarch64_cortex-a53/luci/packages.adb
 https://nario520.github.io/ZWRT-Build/repos/<机型>/packages/aarch64_cortex-a53/packages/packages.adb
 https://nario520.github.io/ZWRT-Build/repos/<机型>/packages/aarch64_cortex-a53/routing/packages.adb
-https://nario520.github.io/ZWRT-Build/repos/<机型>/targets/zte/zx279133/packages/packages.adb
+https://nario520.github.io/ZWRT-Build/repos/<机型>/targets/zte/<子目标>/packages/packages.adb
