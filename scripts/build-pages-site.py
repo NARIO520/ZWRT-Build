@@ -708,7 +708,7 @@ wget -qO /etc/apk/repositories.d/zwrt-builder.list <span id="repo-reset-url">__B
       badge.className = 'badge b-tag';
       badge.textContent = '实时查询中...';
       try {
-        const branch = SITE_META.upstream_branch || 'next';
+        const branch = SITE_META.upstream_branch || 'master';
         const resp = await fetch(`https://api.github.com/repos/${SITE_META.upstream_repo}/commits/${encodeURIComponent(branch)}`, {
           headers: { 'Accept': 'application/vnd.github+json' }
         });
@@ -1149,7 +1149,7 @@ def main() -> int:
     ap.add_argument("--base-url", required=True)
     ap.add_argument("--builder-repo", required=True)
     ap.add_argument("--upstream-repo", default="fxfall/ZWRT")
-    ap.add_argument("--upstream-branch", default="next")
+    ap.add_argument("--upstream-branch", default="master")
     ap.add_argument("--profile", default="merged", help="APK 来源机型说明（形如 star_sg350h+zte_g7615）")
     ap.add_argument("--zwrt-sha", required=True)
     ap.add_argument("--kernel-ver", required=True)
@@ -1194,7 +1194,7 @@ def main() -> int:
     else:
         inventory = inventory_all
         print("[WARN] 未能从 --profile 解析出已编译机型，回退展示全部登记机型", file=sys.stderr)
-    upstream_branch = args.upstream_branch.strip() or "next"
+    upstream_branch = args.upstream_branch.strip() or "master"
     remote_sha = ""
     remote_msg = ""
     remote_date = ""

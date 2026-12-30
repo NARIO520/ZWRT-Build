@@ -170,7 +170,7 @@ def main() -> int:
         if device == "star_sg350h":
             break
     zwrt_sha = meta_all.get("ZWRT_SHA", "")
-    zwrt_ref = meta_all.get("ZWRT_REF", "next")
+    zwrt_ref = meta_all.get("ZWRT_REF", "master")
     kernel_ver = meta_all.get("KERNEL_VERSION", "7.3.10")
 
     # 找到 host apk 工具与其依赖库
